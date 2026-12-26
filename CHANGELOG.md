@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **The Unlicense & README Feature Demo Videos** ([`18d95bad8669`](https://github.com/stagefright5/ansuz/commit/18d95bad8669)):
+  - Dedicated Ansuz's source code to the public domain under **[The Unlicense](UNLICENSE)** (`license = "Unlicense"` in `Cargo.toml`).
+  - Reordered `README.md` features (Command Palette first, Minimalist Chrome second, Native macOS Engine third, followed by 4-Tab Inspector, Library & Queue, and Settings/Themes/Dynamic Icons) and embedded 6 looping truecolor animated WebP feature demos (`docs/demos/01-*.webp` .. `06-*.webp`) recorded with open-licensed *Big Buck Bunny* (Blender Foundation, CC BY 3.0) footage.
+
 ## [0.2.1] - 2026-12-27
 
 ### Added
