@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-27
+
+### Added
+- **Complete Per-Video & Playback Settings Persistence** ([`33e580ba4c96`](https://github.com/stagefright5/ansuz/commit/33e580ba4c96)):
+  - Expanded per-video `MediaPrefs` (saved in `library.json`) to preserve **every** player setting across reopens, replays, stops, and restarts:
+    - **Tracks & Devices:** Video track (including explicit Off), Audio track (including explicit Off), Subtitle track (including explicit Off & manually loaded external `.srt`/`.ass`/`.vtt` files), and preferred macOS Audio Output Device (auto-restored when connected).
+    - **Audio & EQ:** Per-video Volume & Mute (reverting safely to startup volume for brand-new videos) and full 10-band Audio Equalizer state (enabled, preset, preamp, all 10 bands).
+    - **Playback & Loops:** Playback speed, A–B Loop (`Set A` / `Set B`), plus persisted global Repeat Mode (`Off` / `All` / `One`) and Shuffle in `config.json`.
+    - **Video Framing & Filters:** Fit/Fill/1:1 Original, Horizontal/Vertical Flip, Rotation (`0°`–`270°`), Aspect Ratio, Crop Ratio, and Color Adjustments (Brightness, Contrast, Saturation, Gamma, Hue).
+  - Always re-synchronizes engine volume, mute, rate, equalizer, A–B loop, and video parameters when switching videos so overrides from one video never bleed into another.
+  - Expanded cross-restart automated test coverage verifying every persisted field across reopen, video switching, quit & relaunch, and replay.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added
@@ -70,7 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Self-Contained macOS App Packaging** ([`769ad24f11d3`](https://github.com/stagefright5/ansuz/commit/769ad24f11d3)):
   - `./scripts/stage-vlc.sh` and `./scripts/bundle-mac.sh` build and ad-hoc sign a standalone `Ansuz.app` with bundled `libvlc.dylib`, `libvlccore.dylib`, 396 plugins, and Lua helpers.
 
-[Unreleased]: https://github.com/stagefright5/ansuz/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/stagefright5/ansuz/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/stagefright5/ansuz/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/stagefright5/ansuz/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/stagefright5/ansuz/compare/v0.0.1...v0.1.0
 [0.0.1]: https://github.com/stagefright5/ansuz/releases/tag/v0.0.1
