@@ -8,7 +8,7 @@ VideoLAN VLC project (https://www.videolan.org/vlc/).
 - Ansuz is an independent, unofficial project and is not affiliated with or endorsed by VideoLAN.
 
 ## Interface Design
-The interface design is inspired by Juxtopposed's VLC Redesign concept ("I Redesigned VLC After 25 Years"),
+The interface design is inspired by Juxtopposed (https://github.com/juxtopposed)'s VLC Redesign concept ("I Redesigned VLC After 25 Years"),
 shared under CC BY 4.0 (https://www.figma.com/community/file/1691465999134370980).
 
 ## UI Framework
