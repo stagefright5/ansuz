@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
+### Added
+- **Per-Video Track, Subtitle Appearance & Playback Persistence** ([`5cb988ab0ef9`](https://github.com/stagefright5/ansuz/commit/5cb988ab0ef9)):
+  - Persists per-video `MediaPrefs` in `library.json` (keyed by canonical media path) across reopens, replays, stops, and app restarts: selected **Audio Track** (ID + name + index fallback), **Subtitle Track** (including explicit **Off** state), manually loaded external `.srt`/`.ass`/`.vtt` files, **Subtitle Appearance** (text color, size scale, outline thickness, background opacity, bold), **Subtitle & Audio Sync Delays**, playback speed, and video framing/color adjustments.
+  - Added global persisted `subtitle_scale` in `config.json` (exposed across Settings → Subtitles, Inspector → Subtitles, and `⌘⇧P`), automatic `default_subtitle_lang` fallback on first open, and `on_quit_cleanup` flush on `⌘Q` / window close.
+  - Added **"Reset Saved Settings for Current Video"** to the Command Palette (`⌘⇧P`) and quick Outline / Background Opacity / Bold controls to the Inspector's Subtitles tab.
+  - Added headless cross-restart persistence tests and a real multi-track `libVLC 4.0` integration test (`12 / 12` passing).
+
+### Changed
+- **Full Ansuz (ᚨ) Brand Identity & Pure `ᚨ` × Play Prism App Icons** ([`5cb988ab0ef9`](https://github.com/stagefright5/ansuz/commit/5cb988ab0ef9)):
+  - Removed all traffic-cone imagery and user-facing VLC branding (`VLC Orange` → `Ansuz Amber`, `App Icon (Ansuz ᚨ)`, `Real-Time Decoder Priority`, `Bundled Media Engine`, `graduated 0–200% volume meter`) while keeping technical attribution to VideoLAN `libVLC 4.0` and [Juxtopposed](https://github.com/juxtopposed).
+  - Redesigned flat 2D Dark & Light app icons (`.icns`, Retina PNGs, Settings previews, and vector SVG emblems) as a chiseled Elder Futhark **`ᚨ`** cradling a Forge-Amber **Play Prism (`▶`)** aligned at 31.5° inside a minimalist arcane halo ring with an amber acoustic resonance arc.
+
+### Fixed
+- **Live libVLC 4.0 Subtitle Styling Without Media Reload or Track Loss** ([`5cb988ab0ef9`](https://github.com/stagefright5/ansuz/commit/5cb988ab0ef9)):
+  - Fixed VLC 4.0 ignoring `:freetype-*` media options by applying `freetype-color`, `freetype-outline-thickness`, `freetype-background-opacity`, and `freetype-bold` directly via `libvlccore`'s `config_PutInt`, with instant in-place SPU refresh on color/outline/opacity changes so Audio and Subtitle tracks are never reset.
+  - Routed Inspector and bottom-bar Quick Popover track/device/subtitle clicks through centralized `AppState` persistence methods, cleared stale tracks on media switch, and prevented reopening a half-watched video from overwriting its saved resume timestamp with `0:00`.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added
@@ -51,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Self-Contained macOS App Packaging** ([`769ad24f11d3`](https://github.com/stagefright5/ansuz/commit/769ad24f11d3)):
   - `./scripts/stage-vlc.sh` and `./scripts/bundle-mac.sh` build and ad-hoc sign a standalone `Ansuz.app` with bundled `libvlc.dylib`, `libvlccore.dylib`, 396 plugins, and Lua helpers.
 
-[Unreleased]: https://github.com/stagefright5/ansuz/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/stagefright5/ansuz/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/stagefright5/ansuz/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/stagefright5/ansuz/compare/v0.0.1...v0.1.0
 [0.0.1]: https://github.com/stagefright5/ansuz/releases/tag/v0.0.1
