@@ -8,12 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Full-App Command Palette Action Coverage** ([`22d95f10166d`](https://github.com/stagefright5/ansuz/commit/22d95f10166d)):
+  - Every action in Ansuz is now triggerable via `⌘⇧P`, adding a dedicated **Library & Playlists** domain (play or enqueue any library item, continue recent media, sort order, Grid/List view, watched folders pin/browse/remove, playlists open/add-current/create, import `.m3u`/`.m3u8`, delete saved streams, rescan/browse/clear filters), complete **Queue Controls** (jump, remove by item, move active up/down, cycle repeat, toggle shuffle, clear queue), **Compact PiP Mode** toggle, relative speed/volume/audio-delay/subtitle-delay steps, EQ preamp & reset, video hue & full transform reset, quick popovers, resume/error banner actions, and control-pinning.
 - **Deep Drill-Down Command Palette (`⌘⇧P`)** ([`1cf71f21cc86`](https://github.com/stagefright5/ansuz/commit/1cf71f21cc86)):
   - Opens globally from every view, screen, and modal (Home, Player, Compact PiP, Settings, Hotkeys, Open Stream, Hidden UI) with WAI-ARIA modal focus trapping and automatic focus return.
   - Deep multi-level drill-down with clickable breadcrumbs (`ᚨ Ansuz › Subtitle › Color › Silver`, `ᚨ Ansuz › Audio › Audio Track › 2`, `ᚨ Ansuz › Video › Color Adjustments › Brightness`), `Backspace` / `⌘←` back navigation, numbered track/device/queue quick-jump, live color swatches, active badges, and direct `>` / `/` path search across all settings, tracks, output devices, and playback commands.
   - Added to native macOS menu bar and Keyboard Shortcuts dialog (`⌘/`).
 - **Live libVLC 4 Subtitle Styling** ([`1cf71f21cc86`](https://github.com/stagefright5/ansuz/commit/1cf71f21cc86)):
   - Added persisted Subtitle Text Color (White, Silver, Yellow, Gold, Cyan, Lime, Amber, Gray, Black), Outline Thickness (`None` / `Thin` / `Normal` / `Thick`), Background Box Opacity (`0%`–`100%`), and Bold weight — wired via `libvlc_media_add_option` (`:freetype-color`, `:freetype-outline-thickness`, `:freetype-background-opacity`, `:freetype-bold`) with seamless live re-apply and exposed across Settings, Inspector, and the Command Palette.
+
+### Changed
+- **VLC Cone × "A" (Ansuz) Hybrid App Icons** ([`22d95f10166d`](https://github.com/stagefright5/ansuz/commit/22d95f10166d)):
+  - Redesigned both Dark and Light flat 2D icons (`.icns`, Retina PNGs, Settings previews, and vector SVG emblems) as a clean architectural hybrid of a striped VLC traffic cone and capital **"A"** for Ansuz, with the bold white reflective stripe forming the "A" crossbar and tuned for instant contrast down to 32 px in Dark and Light macOS Docks.
 
 ## [0.0.1] - 2026-12-27
 
