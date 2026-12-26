@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Dock-optimized flat 2D Dark & Light Magic Rune x VLC icons for macOS."""
+"""Generate Dock-optimized flat 2D Dark & Light Ansuz (ᚨ) VLC Cone + 'A' hybrid icons for macOS."""
 
 import math
 import os
@@ -44,102 +44,8 @@ RIM_MASK = ImageChops.subtract(MASK_1024, MASK_1024.filter(ImageFilter.MinFilter
 SHADOW_ALPHA = MASK_1024.filter(ImageFilter.GaussianBlur(22))
 
 
-def draw_bar(draw: ImageDraw.ImageDraw, p0, p1, w: float, col):
-    x0, y0 = p0
-    x1, y1 = p1
-    dx, dy = x1 - x0, y1 - y0
-    L = math.hypot(dx, dy)
-    if L < 1e-6:
-        return
-    nx, ny = -dy / L * (w / 2.0), dx / L * (w / 2.0)
-    draw.polygon([(x0 + nx, y0 + ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny), (x0 - nx, y0 - ny)], fill=col)
-
-
-def draw_optimum_rune(draw: ImageDraw.ImageDraw, cx: float, cy: float, scale: float, w: float, col):
-    """
-    Optimum Nordic Bind-Rune (5 bold strokes — razor-sharp from 16px to 1024px):
-    Cleanly proportioned inside the tapered VLC cone with generous orange margins all around,
-    using exact mitered outer/inner diamond quads for notch-free vertices at every scale.
-    """
-    s = scale
-
-    # Full bold vertical stave
-    draw_bar(draw, (cx, cy - 320 * s), (cx, cy + 315 * s), w, col)
-
-    # Exact mitered hollow central diamond (Ingwaz / Othala core) — zero corner notches!
-    d = 148.0 * s
-    miter = w / math.sqrt(2.0)
-    d_out = d + miter
-    d_in = max(0.0, d - miter)
-    o_top = (cx, cy - d_out)
-    o_r = (cx + d_out, cy)
-    o_bot = (cx, cy + d_out)
-    o_l = (cx - d_out, cy)
-    i_top = (cx, cy - d_in)
-    i_r = (cx + d_in, cy)
-    i_bot = (cx, cy + d_in)
-    i_l = (cx - d_in, cy)
-    for quad in (
-        [o_top, o_r, i_r, i_top],
-        [o_r, o_bot, i_bot, i_r],
-        [o_bot, o_l, i_l, i_bot],
-        [o_l, o_top, i_top, i_l],
-    ):
-        draw.polygon(quad, fill=col)
-
-    # Classic Algiz upward rune prongs (tucked comfortably inside upper tapered cone)
-    u_j = (cx, cy - 196 * s)
-    draw_bar(draw, u_j, (cx - 98 * s, cy - 294 * s), w, col)
-    draw_bar(draw, u_j, (cx + 98 * s, cy - 294 * s), w, col)
-
-    # Classic Othala downward rune legs (collinear with diamond's lower diagonals!)
-    b_j = (cx, cy + d)
-    draw_bar(draw, b_j, (cx - 156 * s, cy + 304 * s), w, col)
-    draw_bar(draw, b_j, (cx + 156 * s, cy + 304 * s), w, col)
-
-
-def render_optimum_art(variant: str) -> Image.Image:
-    # 2048x2048 supersampled render for silky vector antialiasing
-    S = 2048
-    cx = cy = S / 2.0
-
-    # 1. Studio radial gradient background
-    if variant == "dark":
-        c0, c1 = (34, 37, 46), (15, 16, 21)
-    else:
-        c0, c1 = (254, 254, 255), (225, 229, 240)
-    g = Image.new("RGBA", (256, 256))
-    gp = g.load()
-    for y in range(256):
-        for x in range(256):
-            t = min(1.0, math.hypot((x - 128) / 144.0, (y - 116) / 144.0))
-            t = t * t * (3 - 2 * t)
-            gp[x, y] = tuple(int(c0[i] + (c1[i] - c0[i]) * t) for i in range(3)) + (255,)
-    bg = g.resize((S, S), Image.Resampling.BICUBIC)
-
-    # 2. Clean minimalist circular arcane ring + subtle warm aura + 2 cardinal amber diamond pips
-    ring_cy = cy + 44.0
-    aura_col = (255, 118, 0, 46) if variant == "dark" else (255, 125, 0, 22)
-    aura = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(aura, "RGBA").ellipse([cx - 540, ring_cy - 540, cx + 540, ring_cy + 540], fill=aura_col)
-    bg = Image.alpha_composite(bg, aura.filter(ImageFilter.GaussianBlur(135)))
-    draw = ImageDraw.Draw(bg, "RGBA")
-
-    ring_col = (108, 116, 140, 150) if variant == "dark" else (158, 166, 188, 165)
-    rad = 716
-    draw.ellipse([cx - rad, ring_cy - rad, cx + rad, ring_cy + rad], outline=ring_col, width=20)
-    pip_col = (255, 140, 24, 235) if variant == "dark" else (238, 104, 0, 225)
-    for sx in (-1, 1):
-        px_p, py_p = cx + sx * rad, ring_cy
-        p = 36
-        draw.polygon([(px_p, py_p - p), (px_p + p, py_p), (px_p, py_p + p), (px_p - p, py_p)], fill=pip_col)
-
-    # 3. Clean Flat 2D VLC Traffic Cone with smooth rounded crown tip & generous headroom
-    tip_r = 76.0
-    tip_arc_cy = 296.0 + tip_r  # Apex cleanly at y=296 (~14.5% headroom)
-    base_y = 1612.0
-    base_half_w = 562.0
-
+def cone_poly_pts(cx: float, tip_y: float, tip_r: float, base_y: float, base_half_w: float):
+    tip_arc_cy = tip_y + tip_r
     dy_b = base_y - tip_arc_cy
     dist_c = math.hypot(base_half_w, dy_b)
     phi = math.atan2(dy_b, base_half_w)
@@ -154,74 +60,124 @@ def render_optimum_art(variant: str) -> Image.Image:
         )
         for i in range(49)
     ]
-    cone_poly = arc_pts + [(cx + base_half_w, base_y), (cx - base_half_w, base_y)]
-    cone_mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(cone_mask).polygon(cone_poly, fill=255)
+    return arc_pts + [(cx + base_half_w, base_y), (cx - base_half_w, base_y)]
 
-    # Rich vibrant VLC orange flat vertical tone (deep enough so luminous ivory-white rune pops)
+
+def render_ansuz_cone_a(variant: str) -> Image.Image:
+    """
+    2048x2048 supersampled flat 2D Ansuz (ᚨ) icon:
+    A bold architectural hybrid of a classic striped VLC traffic cone and a capital 'A',
+    with the lower white reflective stripe forming the 'A' crossbar, crisp upper counter
+    & open lower archway, grounded on a sleek VLC base bar inside a subtle arcane ring.
+    """
+    S = 2048
+    cx = cy = S / 2.0
+
+    # 1. Studio radial gradient backdrop (tuned so white stripes pop on BOTH Dark and Light tiles)
+    if variant == "dark":
+        c0, c1 = (34, 37, 46), (14, 15, 20)
+    else:
+        c0, c1 = (242, 245, 251), (206, 213, 228)
+    g = Image.new("RGBA", (256, 256))
+    gp = g.load()
+    for y in range(256):
+        for x in range(256):
+            t = min(1.0, math.hypot((x - 128) / 144.0, (y - 116) / 144.0))
+            t = t * t * (3 - 2 * t)
+            gp[x, y] = tuple(int(c0[i] + (c1[i] - c0[i]) * t) for i in range(3)) + (255,)
+    bg = g.resize((S, S), Image.Resampling.BICUBIC)
+
+    # 2. Minimalist circular arcane ring + soft warm glow + 2 cardinal amber diamond pips
+    ring_cy = cy + 44.0
+    aura_col = (255, 118, 0, 48) if variant == "dark" else (255, 122, 0, 20)
+    aura = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(aura, "RGBA").ellipse([cx - 540, ring_cy - 540, cx + 540, ring_cy + 540], fill=aura_col)
+    bg = Image.alpha_composite(bg, aura.filter(ImageFilter.GaussianBlur(135)))
+    draw = ImageDraw.Draw(bg, "RGBA")
+
+    ring_col = (108, 116, 140, 150) if variant == "dark" else (142, 151, 174, 175)
+    rad = 720
+    draw.ellipse([cx - rad, ring_cy - rad, cx + rad, ring_cy + rad], outline=ring_col, width=20)
+    pip_col = (255, 140, 24, 240) if variant == "dark" else (234, 98, 0, 235)
+    for sx in (-1, 1):
+        px_p, py_p = cx + sx * rad, ring_cy
+        p = 36
+        draw.polygon([(px_p, py_p - p), (px_p + p, py_p), (px_p, py_p + p), (px_p - p, py_p)], fill=pip_col)
+
+    # 3. Hybrid Flat 2D VLC Traffic Cone × Capital 'A' Silhouette
+    tip_y = 284.0
+    tip_r = 82.0
+    base_y = 1612.0
+    base_hw = 588.0
+    cone_poly = cone_poly_pts(cx, tip_y, tip_r, base_y, base_hw)
+
+    cone_a_mask = Image.new("L", (S, S), 0)
+    md = ImageDraw.Draw(cone_a_mask)
+    md.polygon(cone_poly, fill=255)
+    # Upper triangular 'A' counter window (cleanly centered between the two white VLC stripes)
+    md.polygon([(cx, 682.0), (cx + 158.0, 1054.0), (cx - 158.0, 1054.0)], fill=0)
+    # Lower open trapezoidal archway between the two tapered 'A' legs
+    md.polygon(
+        [
+            (cx - 220.0, 1228.0),
+            (cx + 220.0, 1228.0),
+            (cx + 348.0, base_y + 12.0),
+            (cx - 348.0, base_y + 12.0),
+        ],
+        fill=0,
+    )
+
+    # Subtle lift shadow beneath the Cone-A silhouette (makes white reflective stripes pop cleanly on Light mode!)
+    drop_col = (0, 0, 0, 82) if variant == "dark" else (28, 36, 56, 54)
+    drop_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    drop_layer.paste(drop_col, (0, 18), cone_a_mask)
+    bg = Image.alpha_composite(bg, drop_layer.filter(ImageFilter.GaussianBlur(24)))
+
+    # Rich vibrant flat VLC orange gradient + crisp dual white reflective stripes
     cone_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     cld = ImageDraw.Draw(cone_layer, "RGBA")
-    o_top, o_bot = (248, 112, 0), (222, 78, 0)
-    for y in range(290, int(base_y) + 2):
-        t = max(0.0, min(1.0, (y - 296.0) / (base_y - 296.0)))
+    o_top, o_bot = (254, 120, 0), (224, 78, 0)
+    for y in range(int(tip_y) - 4, int(base_y) + 4):
+        t = max(0.0, min(1.0, (y - tip_y) / (base_y - tip_y)))
         col = tuple(int(o_top[i] + (o_bot[i] - o_top[i]) * t) for i in range(3)) + (255,)
         cld.line([(0, y), (S, y)], fill=col)
 
-    # Single bold crisp white VLC reflective collar stripe right above the base (clear of the rune)
-    cld.rectangle([0, 1430, S, 1528], fill=(255, 255, 255, 248))
+    # Upper crisp white VLC reflective collar (thick enough to read razor-sharp even at 32px)
+    cld.rectangle([0, 504, S, 608], fill=(255, 255, 255, 252))
+    # Main bold white VLC reflective stripe acting as the architectural crossbar of the 'A'!
+    cld.rectangle([0, 1054, S, 1228], fill=(255, 255, 255, 255))
 
-    cone_layer.putalpha(cone_mask)
+    cone_layer.putalpha(cone_a_mask)
     bg = Image.alpha_composite(bg, cone_layer)
     draw = ImageDraw.Draw(bg, "RGBA")
 
-    # Clean flat rounded base bar
-    bar_w, bar_h = 1326, 112
+    # 4. Sleek flat rounded VLC base bar uniting the 'A' feet into an unmistakable traffic cone
+    bar_w, bar_h = 1344, 110
     bx0, bx1 = cx - bar_w / 2.0, cx + bar_w / 2.0
     by0, by1 = base_y - 4.0, base_y - 4.0 + bar_h
     if variant == "dark":
         draw.rounded_rectangle([bx0, by0, bx1, by1], radius=44, fill=(60, 66, 80, 255))
-        draw.rounded_rectangle([bx0 + 16, by0, bx1 - 16, by0 + 18], radius=9, fill=(88, 96, 114, 255))
+        draw.rounded_rectangle([bx0 + 16, by0, bx1 - 16, by0 + 18], radius=9, fill=(90, 98, 116, 255))
     else:
         draw.rounded_rectangle([bx0, by0 + 16, bx1, by1 + 6], radius=44, fill=(224, 96, 0, 255))
         draw.rounded_rectangle([bx0, by0, bx1, by1 - 12], radius=40, fill=(34, 38, 48, 255))
 
-    # 4. Bold, ultra-clean luminous Nordic Bind-Rune (unmistakable at 32px, 48px, 64px, and 1024px)
-    rune_cy = 1002.0
-    rune_scale = 1.16
-    stroke_w = 70.0  # ~2.2px solid stroke at 48px Dock scale
-
-    # Subtle warm dark recessed drop-shadow for instant separation
-    sh = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    draw_optimum_rune(ImageDraw.Draw(sh, "RGBA"), cx, rune_cy + 18, rune_scale, stroke_w + 16, (52, 16, 0, 130))
-    sh = sh.filter(ImageFilter.GaussianBlur(18))
-    sh.putalpha(ImageChops.multiply(sh.getchannel("A"), cone_mask))
-    bg = Image.alpha_composite(bg, sh)
-
-    # Soft luminous golden-white bloom on Dark mode
-    if variant == "dark":
-        gl = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-        draw_optimum_rune(ImageDraw.Draw(gl, "RGBA"), cx, rune_cy, rune_scale, stroke_w + 30, (255, 232, 148, 105))
-        gl = gl.filter(ImageFilter.GaussianBlur(26))
-        bg = Image.alpha_composite(bg, gl)
-
-    # Crisp luminous ivory-white rune foreground
-    draw_optimum_rune(ImageDraw.Draw(bg, "RGBA"), cx, rune_cy, rune_scale, stroke_w, (255, 252, 240, 255))
     return bg
 
 
 def build_macos_icon(variant: str) -> Image.Image:
-    art = render_optimum_art(variant).resize((824, 824), Image.Resampling.LANCZOS)
+    art = render_ansuz_cone_a(variant).resize((824, 824), Image.Resampling.LANCZOS)
     art_canvas = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
     art_canvas.paste(art, (100, 100))
 
-    rim_color = (255, 255, 255, 44) if variant == "dark" else (0, 0, 0, 28)
+    rim_color = (255, 255, 255, 44) if variant == "dark" else (0, 0, 0, 32)
     rim_layer = Image.new("RGBA", (1024, 1024), rim_color)
     rim_layer.putalpha(ImageChops.multiply(RIM_MASK, Image.new("L", (1024, 1024), rim_color[3])))
     art_canvas = Image.alpha_composite(art_canvas, rim_layer)
     art_canvas.putalpha(MASK_1024)
 
     out = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
-    shadow_opacity = 92 if variant == "dark" else 68
+    shadow_opacity = 92 if variant == "dark" else 72
     shadow_layer = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
     sh_alpha = SHADOW_ALPHA.point(lambda a: int(a * shadow_opacity / 255))
     shadow_layer.paste((0, 0, 0, 255), (0, 16), sh_alpha)
@@ -237,7 +193,7 @@ def build_macos_icon(variant: str) -> Image.Image:
 
     if PREVIEW_DIR and os.path.isdir(PREVIEW_DIR):
         out.resize((512, 512), Image.Resampling.LANCZOS).save(
-            os.path.join(PREVIEW_DIR, f"ansuz-flat-icon-{variant}-squircle.png"), "PNG", optimize=True
+            os.path.join(PREVIEW_DIR, f"ansuz-cone-a-{variant}-squircle.png"), "PNG", optimize=True
         )
 
     iconset = os.path.join(ASSETS, f"AppIcon-{variant}.iconset")
@@ -262,7 +218,7 @@ def build_macos_icon(variant: str) -> Image.Image:
     icns_path = os.path.join(ASSETS, f"AppIcon-{variant}.icns")
     subprocess.run(["iconutil", "-c", "icns", iconset, "-o", icns_path], check=True)
     shutil.rmtree(iconset)
-    print(f"Built optimum {variant}: {icns_path} ({os.path.getsize(icns_path)} bytes)")
+    print(f"Built Ansuz Cone-A {variant}: {icns_path} ({os.path.getsize(icns_path)} bytes)")
     return out
 
 
@@ -281,8 +237,8 @@ def main():
         for x, sz in zip([386, 536, 624], (128, 64, 48)):
             dock.alpha_composite(light_out.resize((sz, sz), Image.Resampling.LANCZOS), (x, (150 - sz) // 2))
             dock.alpha_composite(dark_out.resize((sz, sz), Image.Resampling.LANCZOS), (x, 150 + (150 - sz) // 2))
-        dock.save(os.path.join(PREVIEW_DIR, "ansuz-optimum-dock-final.png"), "PNG")
-        print("Saved final optimum Dock preview!")
+        dock.save(os.path.join(PREVIEW_DIR, "ansuz-cone-a-dock-final.png"), "PNG")
+        print("Saved Ansuz Cone-A Dock preview!")
 
 
 if __name__ == "__main__":

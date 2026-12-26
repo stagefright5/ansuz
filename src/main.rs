@@ -718,6 +718,76 @@ mod tests {
         });
         rt.frame(22.0 / 60.0);
         assert_eq!(rt.state.settings.audio_output_module, "auhal");
+
+        // 6. Flow E: Every app action (PiP, Library Sort, Grid/List, Queue Clear, Speed/Vol Step,
+        //    EQ Preamp, Video Hue, Reset Video Transforms, Add to Playlist, Rescan) is triggerable!
+        fn run_cmd(rt: &mut Runtime<AppState>, query: &str) {
+            rt.state.command_palette.open = true;
+            rt.state.command_palette.path.clear();
+            rt.state.command_palette.query = rune::TextEdit::new("");
+            rt.state.command_palette.selected = 0;
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+            for ch in query.chars() {
+                rt.key(KeyEvent {
+                    key: Key::Text(ch.to_string()),
+                    mods: Mods::default(),
+                });
+            }
+            rt.frame(1.0 / 60.0);
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods::default(),
+            });
+            rt.frame(1.0 / 60.0);
+        }
+
+        // Compact PiP toggle
+        assert!(!rt.state.always_on_top);
+        run_cmd(&mut rt, "enter compact pip");
+        assert!(rt.state.always_on_top, "Compact PiP should activate via palette");
+        run_cmd(&mut rt, "exit compact pip");
+        assert!(!rt.state.always_on_top);
+
+        // Library View Style (List) & Sort Order (Unwatched First)
+        run_cmd(&mut rt, "list view");
+        assert_eq!(rt.state.library_view_style, crate::state::LibraryViewStyle::List);
+        run_cmd(&mut rt, "unwatched first");
+        assert_eq!(rt.state.library_sort, crate::library::SortOrder::UnwatchedFirst);
+
+        // Relative speed & volume steps
+        let before_rate = rt.state.rate;
+        run_cmd(&mut rt, "speed faster");
+        assert!(rt.state.rate > before_rate);
+        let before_vol = rt.state.volume;
+        run_cmd(&mut rt, "volume up +5%");
+        assert_eq!(rt.state.volume, before_vol + 5);
+
+        // Equalizer preamp & video hue + full reset
+        run_cmd(&mut rt, "equalizer preamp +6.0");
+        assert!(rt.state.eq_enabled && (rt.state.eq_preamp - 6.0).abs() < 0.1);
+        run_cmd(&mut rt, "video hue +45");
+        assert!(rt.state.video_adjust.enabled && (rt.state.video_adjust.hue - 45.0).abs() < 1.0);
+        run_cmd(&mut rt, "reset all video transforms");
+        assert!(!rt.state.video_adjust.enabled && rt.state.video_rotate_deg == 0);
+
+        // Queue controls: cycle repeat, toggle shuffle, clear queue
+        run_cmd(&mut rt, "cycle repeat mode");
+        assert_eq!(rt.state.repeat, crate::state::RepeatMode::All);
+        run_cmd(&mut rt, "turn shuffle on");
+        assert!(rt.state.shuffle);
+        assert!(!rt.state.queue.is_empty());
+        run_cmd(&mut rt, "clear entire queue");
+        assert!(rt.state.queue.is_empty());
+
+        // Browse current folder & add to playlist
+        run_cmd(&mut rt, "browse current folder");
+        assert!(rt.state.compact_library_open);
+        run_cmd(&mut rt, "add current media to weekend watchlist");
+        assert!(rt.state.store.playlists[0]
+            .items
+            .iter()
+            .any(|p| Some(p.as_str()) == rt.state.current_path.as_deref()));
     }
 
     #[test]

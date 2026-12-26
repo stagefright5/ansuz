@@ -2,32 +2,32 @@
 
 use rune::Icon;
 
-/// Dark-surface Dock-optimized flat 2D Magic Rune × VLC emblem (bold minimal Bind-Rune on clean orange cone + bottom reflective band).
+/// Dark-surface flat 2D Ansuz (ᚨ) emblem: hybrid VLC traffic cone + architectural 'A'.
 pub const VLC_RUNE_DARK: Icon = Icon::svg(
-    "vlc-rune-dark",
+    "ansuz-cone-a-dark",
     r##"<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
   <circle cx="12" cy="12.2" r="9.0" stroke="#5C6378" stroke-width="1.0" fill="none"/>
   <polygon points="3.0,11.2 4.0,12.2 3.0,13.2 2.0,12.2" fill="#FF8C18"/>
   <polygon points="21.0,11.2 22.0,12.2 21.0,13.2 20.0,12.2" fill="#FF8C18"/>
-  <path d="M11.1 2.7C11.4 2.0 12.6 2.0 12.9 2.7L18.1 18.2H5.9L11.1 2.7Z" fill="#EC6300"/>
-  <path d="M6.4 16.3H17.6L18.0 17.5H6.0L6.4 16.3Z" fill="#FFFFFF"/>
+  <path d="M11.1 2.7C11.4 2.0 12.6 2.0 12.9 2.7L18.4 18.2H15.6L14.4 14.4H9.6L8.4 18.2H5.6L11.1 2.7ZM12.0 7.6L10.3 12.2H13.7L12.0 7.6Z" fill-rule="evenodd" fill="#F26C00"/>
+  <path d="M10.1 5.6H13.9L14.4 6.9H9.6L10.1 5.6Z" fill="#FFFFFF"/>
+  <path d="M8.5 12.2H15.5L16.2 14.4H7.8L8.5 12.2Z" fill="#FFFFFF"/>
   <rect x="4.0" y="18.1" width="16.0" height="2.3" rx="1.1" fill="#3D4352"/>
-  <path d="M12 6.8V15.4M12 8.9L14.2 11.1L12 13.3L9.8 11.1ZM12 8.2L10.4 6.8M12 8.2L13.6 6.8M12 13.3L9.7 15.4M12 13.3L14.3 15.4" stroke="#FFFDF5" stroke-width="1.35" stroke-linejoin="miter" stroke-linecap="butt" fill="none"/>
 </svg>"##,
 );
 
-/// Light-surface Dock-optimized flat 2D Magic Rune × VLC emblem (bold minimal Bind-Rune on clean orange cone + bottom reflective band).
+/// Light-surface flat 2D Ansuz (ᚨ) emblem: hybrid VLC traffic cone + architectural 'A'.
 pub const VLC_RUNE_LIGHT: Icon = Icon::svg(
-    "vlc-rune-light",
+    "ansuz-cone-a-light",
     r##"<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-  <circle cx="12" cy="12.2" r="9.0" stroke="#A6AEC2" stroke-width="1.0" fill="none"/>
+  <circle cx="12" cy="12.2" r="9.0" stroke="#9AA3BA" stroke-width="1.0" fill="none"/>
   <polygon points="3.0,11.2 4.0,12.2 3.0,13.2 2.0,12.2" fill="#E86600"/>
   <polygon points="21.0,11.2 22.0,12.2 21.0,13.2 20.0,12.2" fill="#E86600"/>
-  <path d="M11.1 2.7C11.4 2.0 12.6 2.0 12.9 2.7L18.1 18.2H5.9L11.1 2.7Z" fill="#EC6300"/>
-  <path d="M6.4 16.3H17.6L18.0 17.5H6.0L6.4 16.3Z" fill="#FFFFFF"/>
+  <path d="M11.1 2.7C11.4 2.0 12.6 2.0 12.9 2.7L18.4 18.2H15.6L14.4 14.4H9.6L8.4 18.2H5.6L11.1 2.7ZM12.0 7.6L10.3 12.2H13.7L12.0 7.6Z" fill-rule="evenodd" fill="#F26C00"/>
+  <path d="M10.1 5.6H13.9L14.4 6.9H9.6L10.1 5.6Z" fill="#FFFFFF"/>
+  <path d="M8.5 12.2H15.5L16.2 14.4H7.8L8.5 12.2Z" fill="#FFFFFF"/>
   <rect x="4.0" y="18.1" width="16.0" height="2.3" rx="1.1" fill="#232732"/>
   <rect x="4.4" y="19.7" width="15.2" height="0.8" rx="0.4" fill="#E06000"/>
-  <path d="M12 6.8V15.4M12 8.9L14.2 11.1L12 13.3L9.8 11.1ZM12 8.2L10.4 6.8M12 8.2L13.6 6.8M12 13.3L9.7 15.4M12 13.3L14.3 15.4" stroke="#FFFDF5" stroke-width="1.35" stroke-linejoin="miter" stroke-linecap="butt" fill="none"/>
 </svg>"##,
 );
 

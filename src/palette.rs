@@ -1,16 +1,20 @@
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rune::{TextEdit, Tx};
 
+use crate::library::{format_time_ms, LibraryItem, MediaKind, SortOrder};
 use crate::persistence::{
     subtitle_color_rgb, AppIconStyle, SubtitleAutoDetect, SUBTITLE_COLOR_PRESETS,
 };
 use crate::state::{
-    AppState, InspectorTab, LibrarySection, RepeatMode, SettingsCategory, VideoFitMode, VideoFlip,
-    ViewMode, FRIENDLY_EQ_PRESETS,
+    AppState, InspectorTab, LibrarySection, LibraryViewStyle, QuickPopover, RepeatMode,
+    SettingsCategory, VideoFitMode, VideoFlip, ViewMode, FRIENDLY_EQ_PRESETS,
 };
 use crate::theme::{ThemeMode, ACCENT_PRESETS};
-use crate::ui::player::{open_folder_dialog, open_media_file_dialog, open_subtitle_file_dialog};
+use crate::ui::player::{
+    open_folder_dialog, open_m3u_file_dialog, open_media_file_dialog, open_subtitle_file_dialog,
+};
 use crate::vlc::EngineCommand;
 
 pub const PALETTE_INPUT_KEY: &str = "cmd-palette-input";
@@ -24,6 +28,7 @@ pub enum PaletteNodeId {
     Audio,
     Video,
     Playback,
+    Library,
     Appearance,
     ControlsPrivacy,
     NetworkPerformance,
@@ -47,6 +52,7 @@ pub enum PaletteNodeId {
     AudioVolume,
     AudioDelay,
     AudioEqualizer,
+    AudioEqPreamp,
     AudioStartupVolume,
     AudioBoost200,
     AudioTimeStretch,
@@ -63,6 +69,7 @@ pub enum PaletteNodeId {
     VideoContrast,
     VideoSaturation,
     VideoGamma,
+    VideoHue,
     VideoHwDecode,
     VideoDeinterlace,
     VideoDropLateFrames,
@@ -109,12 +116,25 @@ pub enum PaletteNodeId {
     AutoScanFolders,
     HideWatched,
 
+    // Library & Queue submenus
+    LibraryMedia,
+    LibraryEnqueue,
+    RecentMedia,
+    LibrarySort,
+    LibraryViewStyle,
+    WatchedFolders,
+    Playlists,
+    RemoveSavedStream,
+    QueueActions,
+    QueueRemove,
+
     // Navigation & panels submenus
     LibrarySection,
     InspectorPanel,
     QueueJump,
     SavedStreams,
     SettingsCategory,
+    QuickPopovers,
 }
 
 impl PaletteNodeId {
@@ -124,10 +144,11 @@ impl PaletteNodeId {
             Self::Audio => "Audio",
             Self::Video => "Video",
             Self::Playback => "Playback",
+            Self::Library => "Library & Playlists",
             Self::Appearance => "Appearance & Interface",
             Self::ControlsPrivacy => "Controls & Privacy",
             Self::NetworkPerformance => "Network & Performance",
-            Self::Navigation => "Navigation & Panels",
+            Self::Navigation => "Navigation & Window",
 
             Self::SubtitleTrack => "Subtitle Track",
             Self::SubtitleColor => "Color",
@@ -145,6 +166,7 @@ impl PaletteNodeId {
             Self::AudioVolume => "Volume",
             Self::AudioDelay => "Audio Delay",
             Self::AudioEqualizer => "Equalizer Preset",
+            Self::AudioEqPreamp => "Equalizer Preamp",
             Self::AudioStartupVolume => "Startup Volume",
             Self::AudioBoost200 => "200% Volume Boost",
             Self::AudioTimeStretch => "Pitch-Preserving Time Stretch",
@@ -160,6 +182,7 @@ impl PaletteNodeId {
             Self::VideoContrast => "Contrast",
             Self::VideoSaturation => "Saturation",
             Self::VideoGamma => "Gamma",
+            Self::VideoHue => "Hue",
             Self::VideoHwDecode => "Hardware Decoding",
             Self::VideoDeinterlace => "Deinterlacing",
             Self::VideoDropLateFrames => "Drop Late Frames",
@@ -202,11 +225,23 @@ impl PaletteNodeId {
             Self::AutoScanFolders => "Auto-Scan Folders on Startup",
             Self::HideWatched => "Hide Watched by Default",
 
+            Self::LibraryMedia => "Play Media from Library",
+            Self::LibraryEnqueue => "Add Library Media to Queue",
+            Self::RecentMedia => "Continue Watching / Recent",
+            Self::LibrarySort => "Library Sort Order",
+            Self::LibraryViewStyle => "Library View Style",
+            Self::WatchedFolders => "Watched Folders",
+            Self::Playlists => "Playlists",
+            Self::RemoveSavedStream => "Remove Saved Stream",
+            Self::QueueActions => "Queue Controls",
+            Self::QueueRemove => "Remove Item from Queue",
+
             Self::LibrarySection => "Library Section",
             Self::InspectorPanel => "Inspector Tab",
             Self::QueueJump => "Jump to Queue Item",
             Self::SavedStreams => "Play Saved Stream",
             Self::SettingsCategory => "Open Settings Category",
+            Self::QuickPopovers => "Quick Popovers",
         }
     }
 
@@ -216,6 +251,7 @@ impl PaletteNodeId {
             | Self::Audio
             | Self::Video
             | Self::Playback
+            | Self::Library
             | Self::Appearance
             | Self::ControlsPrivacy
             | Self::NetworkPerformance
@@ -241,6 +277,8 @@ impl PaletteNodeId {
             | Self::AudioBoost200
             | Self::AudioTimeStretch => Some(Self::Audio),
 
+            Self::AudioEqPreamp => Some(Self::AudioEqualizer),
+
             Self::VideoTrack
             | Self::VideoFit
             | Self::VideoAspect
@@ -256,7 +294,8 @@ impl PaletteNodeId {
             Self::VideoBrightness
             | Self::VideoContrast
             | Self::VideoSaturation
-            | Self::VideoGamma => Some(Self::VideoAdjust),
+            | Self::VideoGamma
+            | Self::VideoHue => Some(Self::VideoAdjust),
 
             Self::PlaybackSpeed
             | Self::PlaybackJump
@@ -267,7 +306,20 @@ impl PaletteNodeId {
             | Self::PlaybackDefaultSpeed
             | Self::PlaybackAutoQueue
             | Self::PlaybackResumePrompt
-            | Self::PlaybackPauseMinimize => Some(Self::Playback),
+            | Self::PlaybackPauseMinimize
+            | Self::QueueActions => Some(Self::Playback),
+
+            Self::QueueJump | Self::QueueRemove => Some(Self::QueueActions),
+
+            Self::LibraryMedia
+            | Self::LibraryEnqueue
+            | Self::RecentMedia
+            | Self::LibrarySort
+            | Self::LibraryViewStyle
+            | Self::WatchedFolders
+            | Self::Playlists
+            | Self::SavedStreams
+            | Self::RemoveSavedStream => Some(Self::Library),
 
             Self::ThemeMode
             | Self::AppIcon
@@ -297,9 +349,8 @@ impl PaletteNodeId {
 
             Self::LibrarySection
             | Self::InspectorPanel
-            | Self::QueueJump
-            | Self::SavedStreams
-            | Self::SettingsCategory => Some(Self::Navigation),
+            | Self::SettingsCategory
+            | Self::QuickPopovers => Some(Self::Navigation),
         }
     }
 
@@ -316,12 +367,17 @@ impl PaletteNodeId {
 
     pub fn placeholder(self) -> &'static str {
         match self {
-            Self::AudioTrack | Self::SubtitleTrack | Self::VideoTrack | Self::QueueJump => {
-                "Type track number (1, 2…) or name…"
-            }
+            Self::AudioTrack
+            | Self::SubtitleTrack
+            | Self::VideoTrack
+            | Self::QueueJump
+            | Self::QueueRemove => "Type track/item number (1, 2…) or name…",
             Self::SubtitleColor => "Type color (Silver, White, Yellow, Gold, Cyan…)",
             Self::AudioDevice => "Type output device name or number…",
             Self::PlaybackSpeed => "Type speed (0.75, 1.0, 1.5, 2.0…)",
+            Self::LibraryMedia | Self::LibraryEnqueue | Self::RecentMedia => {
+                "Type movie, episode, or song title…"
+            }
             _ => "Filter options…",
         }
     }
@@ -427,19 +483,63 @@ pub enum PaletteAction {
     // Navigation & files
     OpenMediaFile,
     AddLibraryFolder,
+    ImportM3uFile,
     OpenNetworkStreamDialog,
     OpenNewPlaylistDialog,
     OpenHotkeysDialog,
     SwitchView(ViewMode),
     SwitchLibrarySection(LibrarySection),
     ToggleCompactLibrary,
+    BrowseCurrentFolderInLibrary,
     ToggleQueue,
     SetInspectorTab(Option<InspectorTab>),
     PlayQueueIndex(usize),
+    RemoveQueueIndex(usize),
+    MoveCurrentQueueItem(isize),
+    ClearQueue,
+    CycleRepeatMode,
+    ToggleShuffle,
     PlaySavedStream(String, String),
+    DeleteSavedStream(String),
     OpenSettingsCategory(SettingsCategory),
+    ToggleSettingsModal,
+    ToggleSettingsAdvanced,
+    OpenQuickPopover(QuickPopover),
+    ToggleCompactPip,
+    TogglePinControls,
+    AcceptResumePrompt,
+    DismissResumePrompt,
+    DismissErrorBanner,
     ToggleUiHidden,
     ToggleFullscreen,
+
+    // Step / relative & extra controls
+    StepSpeed(f32),
+    StepVolume(i32),
+    StepSubtitleDelayMs(i64),
+    StepAudioDelayMs(i64),
+    RefreshAudioDevices,
+    SetEqPreamp(f32),
+    ResetEqualizer,
+    SetVideoHue(f32),
+    ResetAllVideoTransforms,
+
+    // Library, folders, and playlists
+    PlayLibraryItem(LibraryItem),
+    EnqueueLibraryItem(LibraryItem),
+    PlayRecentEntry(String, String, String, bool),
+    SetLibrarySort(SortOrder),
+    CycleLibrarySort,
+    SetLibraryViewStyle(LibraryViewStyle),
+    ToggleLibraryViewStyle,
+    RescanLibrary,
+    ClearLibraryFolderFilter,
+    ClearLibrarySearch,
+    TogglePinFolder(PathBuf),
+    RemoveWatchedFolder(PathBuf),
+    OpenPinnedFolder(usize),
+    OpenPlaylist(String),
+    AddCurrentToPlaylist(String),
 }
 
 #[derive(Clone, Debug)]
@@ -917,13 +1017,68 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
             .with_shortcut("Space")
             .with_keywords("play pause resume toggle"),
             PaletteEntry::drill(
+                PaletteNodeId::QueueActions,
+                "Playback",
+                "Jump to item, reorder, remove, clear, repeat, shuffle",
+                Some(format!("{} items", s.queue.len())),
+                None,
+                "queue clear reorder move remove jump shuffle repeat up next",
+            ),
+            PaletteEntry::drill(
                 PaletteNodeId::PlaybackSpeed,
                 "Playback",
-                "Change live playback speed multiplier",
+                "Change live playback speed multiplier or step faster/slower",
                 Some(format!("{:.2}×", s.rate)),
                 None,
-                "playback speed rate fast slow 1.5x 2x",
+                "playback speed rate fast slow 1.5x 2x faster slower",
             ),
+            PaletteEntry::action(
+                "act-speed-faster",
+                "Speed Faster (+0.10×)",
+                "Playback",
+                "Increase live playback speed by 0.10×",
+                PaletteAction::StepSpeed(0.10),
+            )
+            .with_shortcut("]")
+            .with_keywords("speed faster increase rate"),
+            PaletteEntry::action(
+                "act-speed-slower",
+                "Speed Slower (−0.10×)",
+                "Playback",
+                "Decrease live playback speed by 0.10×",
+                PaletteAction::StepSpeed(-0.10),
+            )
+            .with_shortcut("[")
+            .with_keywords("speed slower decrease rate"),
+            PaletteEntry::action(
+                "act-speed-reset",
+                "Reset Playback Speed (1.00×)",
+                "Playback",
+                "Return playback speed to normal 1.00×",
+                PaletteAction::SetSpeed(1.0),
+            )
+            .with_shortcut("=")
+            .with_keywords("speed reset normal 1.0"),
+            PaletteEntry::action(
+                "act-resume-accept",
+                "Continue from Saved Position",
+                "Playback",
+                if let Some(rp) = &s.resume_prompt {
+                    format!("Jump to {}", format_time_ms(rp.position_ms))
+                } else {
+                    "Resume saved playback timestamp when available".into()
+                },
+                PaletteAction::AcceptResumePrompt,
+            )
+            .with_keywords("resume continue saved timestamp banner"),
+            PaletteEntry::action(
+                "act-resume-dismiss",
+                "Dismiss Resume Banner / Start Over",
+                "Playback",
+                "Close the continue-watching prompt",
+                PaletteAction::DismissResumePrompt,
+            )
+            .with_keywords("dismiss resume start over banner"),
             PaletteEntry::drill(
                 PaletteNodeId::PlaybackJump,
                 "Playback",
@@ -1045,6 +1200,124 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
                 None,
                 "playback pause minimize",
             ),
+        ],
+
+        Some(PaletteNodeId::Library) => vec![
+            PaletteEntry::drill(
+                PaletteNodeId::LibraryMedia,
+                "Library",
+                "Search and play any video or audio file in your library",
+                Some(format!("{} items", s.library_items.len())),
+                None,
+                "play library media video movie episode song file",
+            ),
+            PaletteEntry::drill(
+                PaletteNodeId::LibraryEnqueue,
+                "Library",
+                "Add any video or audio file from your library to the queue",
+                Some(format!("{} items", s.library_items.len())),
+                None,
+                "enqueue add queue library media video song",
+            ),
+            PaletteEntry::drill(
+                PaletteNodeId::RecentMedia,
+                "Library",
+                "Continue watching or replay recent videos & music",
+                Some(format!("{} recent", s.store.recent.len())),
+                None,
+                "recent continue watching listen again history resume",
+            ),
+            PaletteEntry::drill(
+                PaletteNodeId::Playlists,
+                "Library",
+                "Open a playlist, add current media to playlist, or create new",
+                Some(format!("{} playlists", s.store.playlists.len())),
+                None,
+                "playlists add current create open watchlist",
+            ),
+            PaletteEntry::drill(
+                PaletteNodeId::SavedStreams,
+                "Library",
+                "Play a saved internet radio, HLS, or IPTV stream",
+                Some(format!("{} streams", s.store.network_streams.len())),
+                None,
+                "network stream radio live play hls iptv",
+            ),
+            PaletteEntry::drill(
+                PaletteNodeId::RemoveSavedStream,
+                "Library",
+                "Delete a saved network stream",
+                None,
+                None,
+                "remove delete network stream",
+            ),
+            PaletteEntry::drill(
+                PaletteNodeId::WatchedFolders,
+                "Library",
+                "Pin, unpin, browse, or remove watched library folders",
+                Some(format!("{} folders", s.store.folders.len())),
+                None,
+                "watched folders pin unpin remove directory",
+            ),
+            PaletteEntry::drill(
+                PaletteNodeId::LibrarySort,
+                "Library",
+                "Sort library by Name, Recently Modified, Unwatched, or Watched",
+                Some(s.library_sort.label().into()),
+                None,
+                "sort order name date unwatched watched",
+            ),
+            PaletteEntry::drill(
+                PaletteNodeId::LibraryViewStyle,
+                "Library",
+                "Switch Library layout between Grid and List",
+                Some(match s.library_view_style {
+                    LibraryViewStyle::Grid => "Grid".into(),
+                    LibraryViewStyle::List => "List".into(),
+                }),
+                None,
+                "grid list view layout style",
+            ),
+            PaletteEntry::action(
+                "act-import-m3u",
+                "Import .M3U / .M3U8 Playlist…",
+                "Library",
+                "Import IPTV or internet radio streams from an M3U playlist file",
+                PaletteAction::ImportM3uFile,
+            )
+            .with_keywords("import m3u m3u8 iptv streams playlist"),
+            PaletteEntry::action(
+                "act-rescan-library",
+                "Rescan Library Folders",
+                "Library",
+                "Refresh all watched media folders from disk",
+                PaletteAction::RescanLibrary,
+            )
+            .with_keywords("rescan refresh scan folders library"),
+            PaletteEntry::action(
+                "act-browse-cur-folder",
+                "Browse Current Folder in Library Sidebar",
+                "Library",
+                "Filter compact library drawer to the active file's folder",
+                PaletteAction::BrowseCurrentFolderInLibrary,
+            )
+            .with_keywords("browse current folder sidebar filter"),
+            PaletteEntry::action(
+                "act-clear-folder-filter",
+                "Clear Library Folder Filter",
+                "Library",
+                "Show all folders in the library view",
+                PaletteAction::ClearLibraryFolderFilter,
+            )
+            .with_keywords("clear back folder filter library"),
+            PaletteEntry::action(
+                "act-clear-lib-search",
+                "Clear Library Search Query",
+                "Library",
+                "Reset active library search bar text",
+                PaletteAction::ClearLibrarySearch,
+            )
+            .with_keywords("clear reset library search"),
         ],
 
         Some(PaletteNodeId::Appearance) => vec![
@@ -1343,6 +1616,69 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
             .with_shortcut("⌘1")
             .with_active(s.view_mode == ViewMode::Player)
             .with_keywords("player stage watch video"),
+            PaletteEntry::action(
+                "act-toggle-pip",
+                if s.always_on_top {
+                    "Exit Compact PiP Mode (Standard Size)"
+                } else {
+                    "Enter Compact PiP Mode (520×310)"
+                },
+                "Window",
+                "Toggle compact Picture-in-Picture window layout",
+                PaletteAction::ToggleCompactPip,
+            )
+            .with_active(s.always_on_top)
+            .with_keywords("pip compact mini picture in picture float window resize"),
+            PaletteEntry::action(
+                "act-toggle-settings",
+                if s.settings_open {
+                    "Close Settings Modal"
+                } else {
+                    "Open Settings…"
+                },
+                "Navigation",
+                "Toggle the 12-category Settings modal",
+                PaletteAction::ToggleSettingsModal,
+            )
+            .with_shortcut("⌘,")
+            .with_keywords("settings preferences options modal"),
+            PaletteEntry::action(
+                "act-toggle-settings-adv",
+                "Toggle Settings Advanced Options",
+                "Navigation",
+                "Expand or collapse Advanced Options inside Settings",
+                PaletteAction::ToggleSettingsAdvanced,
+            )
+            .with_keywords("settings advanced options expand collapse"),
+            PaletteEntry::drill(
+                PaletteNodeId::QuickPopovers,
+                "Navigation",
+                "Open App Menu, Quick Audio, or Quick Subtitles popover",
+                None,
+                None,
+                "popover menu audio subtitles quick",
+            ),
+            PaletteEntry::action(
+                "act-toggle-pin-controls",
+                if s.controls_pinned_visible {
+                    "Unpin Player Controls (Allow Auto-Hide)"
+                } else {
+                    "Pin Player Controls Always Visible"
+                },
+                "Window",
+                "Keep player chrome pinned visible regardless of pointer stillness",
+                PaletteAction::TogglePinControls,
+            )
+            .with_active(s.controls_pinned_visible)
+            .with_keywords("pin unpin controls chrome visible"),
+            PaletteEntry::action(
+                "act-dismiss-error",
+                "Dismiss Playback Error Banner",
+                "Window",
+                "Clear active error notification banner",
+                PaletteAction::DismissErrorBanner,
+            )
+            .with_keywords("dismiss clear error banner notification"),
             PaletteEntry::drill(
                 PaletteNodeId::LibrarySection,
                 "Navigation",
@@ -1362,22 +1698,6 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
                 ),
                 None,
                 "inspector sidebar panel subtitles audio video playback",
-            ),
-            PaletteEntry::drill(
-                PaletteNodeId::QueueJump,
-                "Navigation",
-                "Jump directly to any queued episode or track",
-                Some(format!("{} items", s.queue.len())),
-                None,
-                "queue jump episode playlist item",
-            ),
-            PaletteEntry::drill(
-                PaletteNodeId::SavedStreams,
-                "Navigation",
-                "Play a saved internet radio or HLS stream",
-                Some(format!("{} streams", s.store.network_streams.len())),
-                None,
-                "network stream radio live play",
             ),
             PaletteEntry::drill(
                 PaletteNodeId::SettingsCategory,
@@ -1500,32 +1820,68 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
         })
         .collect(),
 
-        Some(PaletteNodeId::SubtitleDelay) => [
-            ("-1000 ms (-1.0 s)", -1000i64),
-            ("-500 ms", -500),
-            ("-250 ms", -250),
-            ("-100 ms", -100),
-            ("-50 ms", -50),
-            ("0 ms (Reset)", 0),
-            ("+50 ms", 50),
-            ("+100 ms", 100),
-            ("+250 ms", 250),
-            ("+500 ms", 500),
-            ("+1000 ms (+1.0 s)", 1000),
-        ]
-        .into_iter()
-        .map(|(lbl, ms)| {
-            PaletteEntry::action(
-                format!("sub-delay-{ms}"),
-                lbl,
-                "Subtitle › Delay",
-                "Set subtitle synchronization delay",
-                PaletteAction::SetSubtitleDelayMs(ms),
-            )
-            .with_active(s.sub_delay_ms == ms)
-            .with_keywords(format!("subtitle delay sync {lbl}"))
-        })
-        .collect(),
+        Some(PaletteNodeId::SubtitleDelay) => {
+            let mut out = vec![
+                PaletteEntry::action(
+                    "sub-delay-step-m50",
+                    "Earlier (−50 ms)",
+                    "Subtitle › Delay",
+                    "Nudge subtitles 50 ms earlier",
+                    PaletteAction::StepSubtitleDelayMs(-50),
+                )
+                .with_shortcut("G")
+                .with_keywords("subtitle delay earlier minus -50"),
+                PaletteEntry::action(
+                    "sub-delay-step-p50",
+                    "Later (+50 ms)",
+                    "Subtitle › Delay",
+                    "Nudge subtitles 50 ms later",
+                    PaletteAction::StepSubtitleDelayMs(50),
+                )
+                .with_shortcut("H")
+                .with_keywords("subtitle delay later plus +50"),
+                PaletteEntry::action(
+                    "sub-delay-step-m100",
+                    "Earlier (−100 ms)",
+                    "Subtitle › Delay",
+                    "Nudge subtitles 100 ms earlier",
+                    PaletteAction::StepSubtitleDelayMs(-100),
+                ),
+                PaletteEntry::action(
+                    "sub-delay-step-p100",
+                    "Later (+100 ms)",
+                    "Subtitle › Delay",
+                    "Nudge subtitles 100 ms later",
+                    PaletteAction::StepSubtitleDelayMs(100),
+                ),
+            ];
+            for (lbl, ms) in [
+                ("-1000 ms (-1.0 s)", -1000i64),
+                ("-500 ms", -500),
+                ("-250 ms", -250),
+                ("-100 ms", -100),
+                ("-50 ms", -50),
+                ("0 ms (Reset)", 0),
+                ("+50 ms", 50),
+                ("+100 ms", 100),
+                ("+250 ms", 250),
+                ("+500 ms", 500),
+                ("+1000 ms (+1.0 s)", 1000),
+            ] {
+                out.push(
+                    PaletteEntry::action(
+                        format!("sub-delay-{ms}"),
+                        lbl,
+                        "Subtitle › Delay",
+                        "Set subtitle synchronization delay",
+                        PaletteAction::SetSubtitleDelayMs(ms),
+                    )
+                    .with_active(s.sub_delay_ms == ms)
+                    .with_keywords(format!("subtitle delay sync {lbl}")),
+                );
+            }
+            out
+        }
 
         Some(PaletteNodeId::SubtitleOutline) => [
             ("None", "No text outline"),
@@ -1714,16 +2070,36 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
         .collect(),
 
         Some(PaletteNodeId::AudioVolume) => {
-            let mut out = vec![PaletteEntry::action(
-                "vol-mute-toggle",
-                if s.muted { "Unmute Audio" } else { "Mute Audio" },
-                "Audio › Volume",
-                "Toggle audio mute",
-                PaletteAction::ToggleMute,
-            )
-            .with_shortcut("M")
-            .with_active(s.muted)
-            .with_keywords("mute unmute silent")];
+            let mut out = vec![
+                PaletteEntry::action(
+                    "vol-mute-toggle",
+                    if s.muted { "Unmute Audio" } else { "Mute Audio" },
+                    "Audio › Volume",
+                    "Toggle audio mute",
+                    PaletteAction::ToggleMute,
+                )
+                .with_shortcut("M")
+                .with_active(s.muted)
+                .with_keywords("mute unmute silent"),
+                PaletteEntry::action(
+                    "vol-step-up",
+                    "Volume Up (+5%)",
+                    "Audio › Volume",
+                    "Increase playback volume by 5%",
+                    PaletteAction::StepVolume(5),
+                )
+                .with_shortcut("↑")
+                .with_keywords("volume up louder increase +5"),
+                PaletteEntry::action(
+                    "vol-step-down",
+                    "Volume Down (−5%)",
+                    "Audio › Volume",
+                    "Decrease playback volume by 5%",
+                    PaletteAction::StepVolume(-5),
+                )
+                .with_shortcut("↓")
+                .with_keywords("volume down quieter decrease -5"),
+            ];
             let max_v = if s.settings.allow_volume_boost_200 { 200 } else { 100 };
             for pct in [0, 25, 50, 75, 100, 125, 150, 175, 200] {
                 if pct <= max_v {
@@ -1749,45 +2125,93 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
             out
         }
 
-        Some(PaletteNodeId::AudioDelay) => [
-            ("-500 ms", -500i64),
-            ("-250 ms", -250),
-            ("-100 ms", -100),
-            ("-50 ms", -50),
-            ("0 ms (Reset)", 0),
-            ("+50 ms", 50),
-            ("+100 ms", 100),
-            ("+250 ms", 250),
-            ("+500 ms", 500),
-        ]
-        .into_iter()
-        .map(|(lbl, ms)| {
-            PaletteEntry::action(
-                format!("audio-delay-{ms}"),
-                lbl,
-                "Audio › Audio Delay",
-                "Set audio lip-sync delay",
-                PaletteAction::SetAudioDelayMs(ms),
-            )
-            .with_active(s.audio_delay_ms == ms)
-            .with_keywords(format!("audio delay sync {lbl}"))
-        })
-        .collect(),
+        Some(PaletteNodeId::AudioDelay) => {
+            let mut out = vec![
+                PaletteEntry::action(
+                    "audio-delay-step-m50",
+                    "Earlier (−50 ms)",
+                    "Audio › Audio Delay",
+                    "Nudge audio 50 ms earlier",
+                    PaletteAction::StepAudioDelayMs(-50),
+                )
+                .with_shortcut("J")
+                .with_keywords("audio delay earlier -50"),
+                PaletteEntry::action(
+                    "audio-delay-step-p50",
+                    "Later (+50 ms)",
+                    "Audio › Audio Delay",
+                    "Nudge audio 50 ms later",
+                    PaletteAction::StepAudioDelayMs(50),
+                )
+                .with_shortcut("K")
+                .with_keywords("audio delay later +50"),
+            ];
+            for (lbl, ms) in [
+                ("-500 ms", -500i64),
+                ("-250 ms", -250),
+                ("-100 ms", -100),
+                ("-50 ms", -50),
+                ("0 ms (Reset)", 0),
+                ("+50 ms", 50),
+                ("+100 ms", 100),
+                ("+250 ms", 250),
+                ("+500 ms", 500),
+            ] {
+                out.push(
+                    PaletteEntry::action(
+                        format!("audio-delay-{ms}"),
+                        lbl,
+                        "Audio › Audio Delay",
+                        "Set audio lip-sync delay",
+                        PaletteAction::SetAudioDelayMs(ms),
+                    )
+                    .with_active(s.audio_delay_ms == ms)
+                    .with_keywords(format!("audio delay sync {lbl}")),
+                );
+            }
+            out
+        }
 
         Some(PaletteNodeId::AudioEqualizer) => {
-            let mut out = vec![PaletteEntry::action(
-                "eq-toggle",
-                if s.eq_enabled {
-                    "Disable Equalizer"
-                } else {
-                    "Enable Equalizer"
-                },
-                "Audio › Equalizer",
-                "Toggle 10-band graphic equalizer",
-                PaletteAction::ToggleEqualizer,
-            )
-            .with_active(s.eq_enabled)
-            .with_keywords("equalizer eq toggle enable disable")];
+            let mut out = vec![
+                PaletteEntry::action(
+                    "eq-toggle",
+                    if s.eq_enabled {
+                        "Disable Equalizer"
+                    } else {
+                        "Enable Equalizer"
+                    },
+                    "Audio › Equalizer Preset",
+                    "Toggle 10-band graphic equalizer",
+                    PaletteAction::ToggleEqualizer,
+                )
+                .with_active(s.eq_enabled)
+                .with_keywords("equalizer eq toggle enable disable"),
+                PaletteEntry::drill(
+                    PaletteNodeId::AudioEqPreamp,
+                    "Audio › Equalizer Preset",
+                    "Adjust equalizer master preamp gain (dB)",
+                    Some(format!("{:+.1} dB", s.eq_preamp)),
+                    None,
+                    "equalizer preamp gain db boost cut",
+                ),
+                PaletteEntry::action(
+                    "eq-reset",
+                    "Reset Equalizer to Flat",
+                    "Audio › Equalizer Preset",
+                    "Zero preamp and all 10 frequency bands",
+                    PaletteAction::ResetEqualizer,
+                )
+                .with_keywords("equalizer eq reset flat zero"),
+                PaletteEntry::action(
+                    "audio-refresh-devs",
+                    "Refresh Audio Output Devices",
+                    "Audio",
+                    "Re-query macOS CoreAudio output devices",
+                    PaletteAction::RefreshAudioDevices,
+                )
+                .with_keywords("refresh rescan audio output devices airpods"),
+            ];
             for preset in FRIENDLY_EQ_PRESETS {
                 out.push(
                     PaletteEntry::action(
@@ -1803,6 +2227,24 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
             }
             out
         }
+
+        Some(PaletteNodeId::AudioEqPreamp) => [-6.0f32, -3.0, 0.0, 3.0, 6.0]
+            .into_iter()
+            .map(|db| {
+                PaletteEntry::action(
+                    format!("eq-preamp-{db:+.0}"),
+                    if db.abs() < 0.05 {
+                        "0.0 dB (Neutral)".into()
+                    } else {
+                        format!("{db:+.1} dB")
+                    },
+                    "Audio › Equalizer Preset › Equalizer Preamp",
+                    "Set equalizer preamp level",
+                    PaletteAction::SetEqPreamp(db),
+                )
+                .with_active(s.eq_enabled && (s.eq_preamp - db).abs() < 0.2)
+            })
+            .collect(),
 
         Some(PaletteNodeId::AudioStartupVolume) => [75, 100, 125]
             .into_iter()
@@ -1999,13 +2441,29 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
                 None,
                 "video gamma midtones",
             ),
+            PaletteEntry::drill(
+                PaletteNodeId::VideoHue,
+                "Video › Color Adjustments",
+                "Rotate color hue angle (−180° to +180°)",
+                Some(format!("{:+.0}°", s.video_adjust.hue)),
+                None,
+                "video hue tint color angle",
+            ),
             PaletteEntry::action(
                 "vadj-reset",
                 "Reset Color Adjustments",
                 "Video › Color Adjustments",
-                "Restore neutral 1.0 brightness, contrast, saturation, and gamma",
+                "Restore neutral 1.0 brightness, contrast, saturation, gamma, and 0° hue",
                 PaletteAction::ResetVideoAdjust,
             ),
+            PaletteEntry::action(
+                "video-reset-all",
+                "Reset All Video Transforms & Filters",
+                "Video",
+                "Reset fit, aspect, crop, rotation, flip, and color adjustments",
+                PaletteAction::ResetAllVideoTransforms,
+            )
+            .with_keywords("reset video all transform flip rotate crop aspect filter"),
         ],
 
         Some(PaletteNodeId::VideoBrightness) => [0.75f32, 0.90, 1.00, 1.15, 1.30]
@@ -2079,6 +2537,24 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
                     PaletteAction::SetVideoGamma(v),
                 )
                 .with_active(s.video_adjust.enabled && (s.video_adjust.gamma - v).abs() < 0.03)
+            })
+            .collect(),
+
+        Some(PaletteNodeId::VideoHue) => [-90.0f32, -45.0, 0.0, 45.0, 90.0]
+            .into_iter()
+            .map(|deg| {
+                PaletteEntry::action(
+                    format!("vhue-{deg:+.0}"),
+                    if deg.abs() < 0.5 {
+                        "0° (Default)".into()
+                    } else {
+                        format!("{deg:+.0}°")
+                    },
+                    "Video › Color Adjustments › Hue",
+                    "Set video color hue shift",
+                    PaletteAction::SetVideoHue(deg),
+                )
+                .with_active(s.video_adjust.enabled && (s.video_adjust.hue - deg).abs() < 2.0)
             })
             .collect(),
 
@@ -2682,6 +3158,385 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
             })
             .collect(),
 
+        Some(PaletteNodeId::QueueActions) => vec![
+            PaletteEntry::drill(
+                PaletteNodeId::QueueJump,
+                "Playback › Queue Controls",
+                "Play any episode or track currently in the queue",
+                Some(format!("{} items", s.queue.len())),
+                None,
+                "queue jump play episode track",
+            ),
+            PaletteEntry::drill(
+                PaletteNodeId::QueueRemove,
+                "Playback › Queue Controls",
+                "Remove a specific item from the queue by number or title",
+                None,
+                None,
+                "queue remove delete item",
+            ),
+            PaletteEntry::action(
+                "queue-move-cur-up",
+                "Move Current Queue Item Up",
+                "Playback › Queue Controls",
+                "Move the active playing item one slot earlier in queue",
+                PaletteAction::MoveCurrentQueueItem(-1),
+            )
+            .with_keywords("queue reorder move up"),
+            PaletteEntry::action(
+                "queue-move-cur-down",
+                "Move Current Queue Item Down",
+                "Playback › Queue Controls",
+                "Move the active playing item one slot later in queue",
+                PaletteAction::MoveCurrentQueueItem(1),
+            )
+            .with_keywords("queue reorder move down"),
+            PaletteEntry::action(
+                "queue-cycle-repeat",
+                "Cycle Repeat Mode",
+                "Playback › Queue Controls",
+                format!("Currently: {}", s.repeat.label()),
+                PaletteAction::CycleRepeatMode,
+            )
+            .with_keywords("repeat cycle off all one loop"),
+            PaletteEntry::action(
+                "queue-toggle-shuffle",
+                if s.shuffle { "Turn Shuffle Off" } else { "Turn Shuffle On" },
+                "Playback › Queue Controls",
+                "Toggle queue shuffle mode",
+                PaletteAction::ToggleShuffle,
+            )
+            .with_active(s.shuffle)
+            .with_keywords("shuffle toggle random"),
+            PaletteEntry::action(
+                "queue-clear-all",
+                "Clear Entire Queue",
+                "Playback › Queue Controls",
+                "Remove all items from the playback queue",
+                PaletteAction::ClearQueue,
+            )
+            .with_keywords("clear empty queue reset"),
+        ],
+
+        Some(PaletteNodeId::QueueRemove) => {
+            if s.queue.is_empty() {
+                vec![PaletteEntry::action(
+                    "qrem-empty",
+                    "Queue is already empty",
+                    "Playback › Queue Controls › Remove Item from Queue",
+                    "Nothing to remove",
+                    PaletteAction::ClearQueue,
+                )]
+            } else {
+                s.queue
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| {
+                        let num = i + 1;
+                        PaletteEntry::action(
+                            format!("queue-rem-{}", item.id),
+                            format!("Remove {}", item.title),
+                            "Playback › Queue Controls › Remove Item from Queue",
+                            format!("{} · {}", item.folder_name, item.duration_label),
+                            PaletteAction::RemoveQueueIndex(i),
+                        )
+                        .with_index(num)
+                        .with_keywords(format!("{num} remove delete queue {}", item.title))
+                    })
+                    .collect()
+            }
+        }
+
+        Some(PaletteNodeId::LibraryMedia) => {
+            if s.library_items.is_empty() {
+                vec![PaletteEntry::action(
+                    "lib-media-add-folder",
+                    "Library is empty — Add Folder…",
+                    "Library › Play Media from Library",
+                    "Scan a folder into your Ansuz library",
+                    PaletteAction::AddLibraryFolder,
+                )]
+            } else {
+                s.library_items
+                    .iter()
+                    .take(80)
+                    .enumerate()
+                    .map(|(i, item)| {
+                        let num = i + 1;
+                        PaletteEntry::action(
+                            format!("lib-play-{i}"),
+                            item.title.clone(),
+                            "Library › Play Media from Library",
+                            format!("{} · {}", item.folder_name, item.duration_label),
+                            PaletteAction::PlayLibraryItem(item.clone()),
+                        )
+                        .with_index(num)
+                        .with_active(s.current_path.as_deref() == Some(item.path.as_str()))
+                        .with_keywords(format!(
+                            "{num} play library {} {}",
+                            item.title, item.folder_name
+                        ))
+                    })
+                    .collect()
+            }
+        }
+
+        Some(PaletteNodeId::LibraryEnqueue) => {
+            if s.library_items.is_empty() {
+                vec![PaletteEntry::action(
+                    "lib-enq-add-folder",
+                    "Library is empty — Add Folder…",
+                    "Library › Add Library Media to Queue",
+                    "Scan a folder first",
+                    PaletteAction::AddLibraryFolder,
+                )]
+            } else {
+                s.library_items
+                    .iter()
+                    .take(80)
+                    .enumerate()
+                    .map(|(i, item)| {
+                        let num = i + 1;
+                        PaletteEntry::action(
+                            format!("lib-enq-{i}"),
+                            format!("+ Queue: {}", item.title),
+                            "Library › Add Library Media to Queue",
+                            format!("{} · {}", item.folder_name, item.duration_label),
+                            PaletteAction::EnqueueLibraryItem(item.clone()),
+                        )
+                        .with_index(num)
+                        .with_keywords(format!(
+                            "{num} enqueue add queue {} {}",
+                            item.title, item.folder_name
+                        ))
+                    })
+                    .collect()
+            }
+        }
+
+        Some(PaletteNodeId::RecentMedia) => {
+            if s.store.recent.is_empty() {
+                vec![PaletteEntry::action(
+                    "recent-empty",
+                    "No recent items — Open Media File…",
+                    "Library › Continue Watching / Recent",
+                    "Open a video or audio file to populate history",
+                    PaletteAction::OpenMediaFile,
+                )]
+            } else {
+                s.store
+                    .recent
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| {
+                        let num = i + 1;
+                        let pct = (r.progress() * 100.0).round() as i32;
+                        PaletteEntry::action(
+                            format!("recent-play-{i}"),
+                            r.title.clone(),
+                            "Library › Continue Watching / Recent",
+                            format!(
+                                "{} · {} ({pct}%)",
+                                r.folder_name,
+                                format_time_ms(r.position_ms)
+                            ),
+                            PaletteAction::PlayRecentEntry(
+                                r.path.clone(),
+                                r.title.clone(),
+                                r.folder_name.clone(),
+                                r.is_audio,
+                            ),
+                        )
+                        .with_index(num)
+                        .with_keywords(format!(
+                            "{num} recent continue watching {} {}",
+                            r.title, r.folder_name
+                        ))
+                    })
+                    .collect()
+            }
+        }
+
+        Some(PaletteNodeId::LibrarySort) => {
+            let mut out = vec![PaletteEntry::action(
+                "lib-sort-cycle",
+                "Cycle Sort Order",
+                "Library › Library Sort Order",
+                format!("Next after {}", s.library_sort.label()),
+                PaletteAction::CycleLibrarySort,
+            )
+            .with_keywords("sort cycle next order")];
+            for &ord in SortOrder::ALL {
+                out.push(
+                    PaletteEntry::action(
+                        format!("lib-sort-{ord:?}"),
+                        ord.label(),
+                        "Library › Library Sort Order",
+                        "Apply library sort order",
+                        PaletteAction::SetLibrarySort(ord),
+                    )
+                    .with_active(s.library_sort == ord),
+                );
+            }
+            out
+        }
+
+        Some(PaletteNodeId::LibraryViewStyle) => vec![
+            PaletteEntry::action(
+                "lib-view-toggle",
+                "Toggle Grid / List View",
+                "Library › Library View Style",
+                "Switch between card Grid and compact List",
+                PaletteAction::ToggleLibraryViewStyle,
+            ),
+            PaletteEntry::action(
+                "lib-view-grid",
+                "Grid View",
+                "Library › Library View Style",
+                "Show media cards in a responsive grid",
+                PaletteAction::SetLibraryViewStyle(LibraryViewStyle::Grid),
+            )
+            .with_active(s.library_view_style == LibraryViewStyle::Grid),
+            PaletteEntry::action(
+                "lib-view-list",
+                "List View",
+                "Library › Library View Style",
+                "Show media items in compact rows",
+                PaletteAction::SetLibraryViewStyle(LibraryViewStyle::List),
+            )
+            .with_active(s.library_view_style == LibraryViewStyle::List),
+        ],
+
+        Some(PaletteNodeId::WatchedFolders) => {
+            let mut out = vec![
+                PaletteEntry::action(
+                    "wf-add",
+                    "+ Add Media Folder…",
+                    "Library › Watched Folders",
+                    "Choose a folder to add to your library",
+                    PaletteAction::AddLibraryFolder,
+                )
+                .with_shortcut("⌘⇧O"),
+                PaletteEntry::action(
+                    "wf-rescan",
+                    "Rescan All Watched Folders",
+                    "Library › Watched Folders",
+                    "Re-index media files from disk",
+                    PaletteAction::RescanLibrary,
+                ),
+            ];
+            for (i, dir) in s.store.folders.iter().enumerate() {
+                let pinned = s.store.pinned_folders.contains(dir);
+                let name = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dir.display().to_string());
+                out.push(
+                    PaletteEntry::action(
+                        format!("wf-pin-{i}"),
+                        format!("{} Folder: {name}", if pinned { "Unpin" } else { "Pin" }),
+                        "Library › Watched Folders",
+                        dir.display().to_string(),
+                        PaletteAction::TogglePinFolder(dir.clone()),
+                    )
+                    .with_active(pinned),
+                );
+                out.push(PaletteEntry::action(
+                    format!("wf-rem-{i}"),
+                    format!("Remove Folder: {name}"),
+                    "Library › Watched Folders",
+                    dir.display().to_string(),
+                    PaletteAction::RemoveWatchedFolder(dir.clone()),
+                ));
+            }
+            for (pidx, dir) in s.store.pinned_folders.iter().enumerate() {
+                let name = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dir.display().to_string());
+                out.push(PaletteEntry::action(
+                    format!("wf-open-pin-{pidx}"),
+                    format!("Open Pinned Folder: {name}"),
+                    "Library › Watched Folders",
+                    dir.display().to_string(),
+                    PaletteAction::OpenPinnedFolder(pidx),
+                ));
+            }
+            out
+        }
+
+        Some(PaletteNodeId::Playlists) => {
+            let mut out = vec![PaletteEntry::action(
+                "pl-create-new",
+                "+ Create New Playlist…",
+                "Library › Playlists",
+                "Open New Playlist dialog",
+                PaletteAction::OpenNewPlaylistDialog,
+            )];
+            for pl in &s.store.playlists {
+                out.push(
+                    PaletteEntry::action(
+                        format!("pl-open-{}", pl.id),
+                        format!("Open Playlist: {}", pl.name),
+                        "Library › Playlists",
+                        format!("{} items", pl.items.len()),
+                        PaletteAction::OpenPlaylist(pl.id.clone()),
+                    )
+                    .with_active(s.active_playlist_id.as_deref() == Some(pl.id.as_str())),
+                );
+                out.push(PaletteEntry::action(
+                    format!("pl-addcur-{}", pl.id),
+                    format!("Add Current Media to \"{}\"", pl.name),
+                    "Library › Playlists",
+                    "Append currently playing file to this playlist",
+                    PaletteAction::AddCurrentToPlaylist(pl.id.clone()),
+                ));
+            }
+            out
+        }
+
+        Some(PaletteNodeId::RemoveSavedStream) => s
+            .store
+            .network_streams
+            .iter()
+            .enumerate()
+            .map(|(i, st)| {
+                let num = i + 1;
+                PaletteEntry::action(
+                    format!("stream-del-{}", st.id),
+                    format!("Delete Stream: {}", st.name),
+                    "Library › Remove Saved Stream",
+                    st.url.clone(),
+                    PaletteAction::DeleteSavedStream(st.id.clone()),
+                )
+                .with_index(num)
+            })
+            .collect(),
+
+        Some(PaletteNodeId::QuickPopovers) => vec![
+            PaletteEntry::action(
+                "pop-app-menu",
+                "Open Player App Menu Popover",
+                "Navigation › Quick Popovers",
+                "Show top-bar quick menu",
+                PaletteAction::OpenQuickPopover(QuickPopover::AppMenu),
+            ),
+            PaletteEntry::action(
+                "pop-audio",
+                "Open Quick Audio Popover",
+                "Navigation › Quick Popovers",
+                "Show bottom-bar Audio Track & Device popover",
+                PaletteAction::OpenQuickPopover(QuickPopover::Audio),
+            ),
+            PaletteEntry::action(
+                "pop-subtitles",
+                "Open Quick Subtitles Popover",
+                "Navigation › Quick Popovers",
+                "Show bottom-bar Subtitle Track selector popover",
+                PaletteAction::OpenQuickPopover(QuickPopover::Subtitles),
+            ),
+        ],
+
         Some(PaletteNodeId::SettingsCategory) => SettingsCategory::ALL
             .iter()
             .copied()
@@ -2750,10 +3605,18 @@ fn root_entries(s: &AppState) -> Vec<PaletteEntry> {
         PaletteEntry::drill(
             PaletteNodeId::Playback,
             "Domain",
-            "Play/pause, speed, seek/jump, repeat, shuffle, A–B loop, sleep timer",
+            "Play/pause, speed, seek/jump, queue, repeat, shuffle, A–B loop, sleep timer",
             Some(format!("{:.2}×", s.rate)),
             None,
-            "playback speed rate seek jump repeat shuffle loop sleep timer",
+            "playback speed rate seek jump queue repeat shuffle loop sleep timer",
+        ),
+        PaletteEntry::drill(
+            PaletteNodeId::Library,
+            "Domain",
+            "Play/enqueue library media, recent, playlists, streams, M3U, folders, sort, grid/list",
+            Some(format!("{} items", s.library_items.len())),
+            None,
+            "library media playlists streams m3u folders sort grid list recent continue watching",
         ),
         PaletteEntry::drill(
             PaletteNodeId::Appearance,
@@ -2948,6 +3811,7 @@ pub fn visible_entries(s: &AppState) -> Vec<PaletteEntry> {
                 PaletteNodeId::Audio,
                 PaletteNodeId::Video,
                 PaletteNodeId::Playback,
+                PaletteNodeId::Library,
                 PaletteNodeId::Appearance,
                 PaletteNodeId::ControlsPrivacy,
                 PaletteNodeId::NetworkPerformance,
@@ -3356,6 +4220,7 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
         // Navigation & files
         PaletteAction::OpenMediaFile => open_media_file_dialog(tx),
         PaletteAction::AddLibraryFolder => open_folder_dialog(tx),
+        PaletteAction::ImportM3uFile => open_m3u_file_dialog(tx),
         PaletteAction::OpenNetworkStreamDialog => s.open_stream_open = true,
         PaletteAction::OpenNewPlaylistDialog => s.new_playlist_open = true,
         PaletteAction::OpenHotkeysDialog => s.hotkeys_open = true,
@@ -3367,10 +4232,18 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
             s.settings_open = false;
             s.view_mode = ViewMode::Home;
             s.library_section = sec;
+            s.library_folder_filter = None;
         }
         PaletteAction::ToggleCompactLibrary => {
             s.view_mode = ViewMode::Player;
             s.compact_library_open = !s.compact_library_open;
+        }
+        PaletteAction::BrowseCurrentFolderInLibrary => {
+            s.view_mode = ViewMode::Player;
+            if !s.current_folder.is_empty() {
+                s.library_folder_filter = Some(s.current_folder.clone());
+            }
+            s.compact_library_open = true;
         }
         PaletteAction::ToggleQueue => {
             s.view_mode = ViewMode::Player;
@@ -3381,16 +4254,228 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
             s.inspector_tab = tab;
         }
         PaletteAction::PlayQueueIndex(idx) => s.play_queue_index(idx),
+        PaletteAction::RemoveQueueIndex(idx) => {
+            s.remove_queue_item(idx);
+            s.show_osd("Removed Item from Queue", None);
+        }
+        PaletteAction::MoveCurrentQueueItem(delta) => {
+            if let Some(cur) = s.queue_index {
+                let target = (cur as isize + delta).clamp(0, s.queue.len().saturating_sub(1) as isize) as usize;
+                if target != cur {
+                    s.move_queue_item(cur, target);
+                    s.show_osd(format!("Moved Queue Item to #{}", target + 1), None);
+                }
+            }
+        }
+        PaletteAction::ClearQueue => {
+            s.queue.clear();
+            s.queue_index = None;
+            s.show_osd("Queue Cleared", None);
+        }
+        PaletteAction::CycleRepeatMode => {
+            s.repeat = s.repeat.next();
+            s.show_osd(s.repeat.label(), None);
+        }
+        PaletteAction::ToggleShuffle => {
+            s.shuffle = !s.shuffle;
+            s.show_osd(if s.shuffle { "Shuffle: On" } else { "Shuffle: Off" }, None);
+        }
         PaletteAction::PlaySavedStream(name, url) => s.open_stream(name, url, false),
+        PaletteAction::DeleteSavedStream(id) => {
+            s.store.network_streams.retain(|st| st.id != id);
+            s.persist_library();
+            s.show_osd("Saved Stream Removed", None);
+        }
         PaletteAction::OpenSettingsCategory(cat) => {
             s.settings_category = cat;
             s.settings_open = true;
             s.settings_advanced_open = false;
         }
+        PaletteAction::ToggleSettingsModal => {
+            s.settings_open = !s.settings_open;
+        }
+        PaletteAction::ToggleSettingsAdvanced => {
+            s.settings_open = true;
+            s.settings_advanced_open = !s.settings_advanced_open;
+        }
+        PaletteAction::OpenQuickPopover(pop) => {
+            s.view_mode = ViewMode::Player;
+            s.active_popover = Some(pop);
+        }
+        PaletteAction::ToggleCompactPip => {
+            s.view_mode = ViewMode::Player;
+            s.always_on_top = !s.always_on_top;
+            if s.always_on_top {
+                s.compact_library_open = false;
+                s.queue_open = false;
+                s.inspector_tab = None;
+                tx.resize_window((520.0, 310.0));
+                s.show_osd("Compact PiP Mode", None);
+            } else {
+                tx.resize_window((1280.0, 780.0));
+                s.show_osd("Standard Window Size", None);
+            }
+        }
+        PaletteAction::TogglePinControls => {
+            s.controls_pinned_visible = !s.controls_pinned_visible;
+            s.show_osd(
+                if s.controls_pinned_visible {
+                    "Player Controls Pinned Visible"
+                } else {
+                    "Player Controls Auto-Hide Enabled"
+                },
+                None,
+            );
+        }
+        PaletteAction::AcceptResumePrompt => {
+            if let Some(rp) = s.resume_prompt.take() {
+                s.seek_ms(rp.position_ms);
+                s.show_osd(format!("Resumed at {}", format_time_ms(rp.position_ms)), None);
+            } else if let Some(path) = s.current_path.clone() {
+                if let Some(entry) = s.store.resume_map.get(&path).cloned() {
+                    s.seek_ms(entry.position_ms);
+                    s.show_osd(format!("Resumed at {}", format_time_ms(entry.position_ms)), None);
+                }
+            }
+        }
+        PaletteAction::DismissResumePrompt => {
+            s.resume_prompt = None;
+            s.show_osd("Resume Prompt Dismissed", None);
+        }
+        PaletteAction::DismissErrorBanner => {
+            s.last_error = None;
+        }
         PaletteAction::ToggleUiHidden => s.toggle_ui_hidden(),
         PaletteAction::ToggleFullscreen => {
             tx.toggle_full_screen();
             s.show_osd("Toggle Fullscreen", Some("F"));
+        }
+
+        // Step / relative & extra controls
+        PaletteAction::StepSpeed(delta) => s.set_rate(s.rate + delta, None),
+        PaletteAction::StepVolume(delta) => s.set_volume(s.volume + delta, None),
+        PaletteAction::StepSubtitleDelayMs(delta) => s.set_sub_delay_ms(s.sub_delay_ms + delta, None),
+        PaletteAction::StepAudioDelayMs(delta) => s.set_audio_delay_ms(s.audio_delay_ms + delta, None),
+        PaletteAction::RefreshAudioDevices => {
+            s.engine.send(EngineCommand::RefreshAudioDevices);
+            s.show_osd("Refreshing Audio Devices…", None);
+        }
+        PaletteAction::SetEqPreamp(db) => {
+            s.eq_enabled = true;
+            s.eq_preamp = db.clamp(-20.0, 20.0);
+            s.sync_equalizer();
+            s.show_osd(format!("EQ Preamp: {:+.1} dB", s.eq_preamp), None);
+        }
+        PaletteAction::ResetEqualizer => {
+            s.apply_eq_preset("Flat");
+            s.show_osd("Equalizer Reset to Flat", None);
+        }
+        PaletteAction::SetVideoHue(deg) => {
+            s.video_adjust.enabled = true;
+            s.video_adjust.hue = deg.clamp(-180.0, 180.0);
+            s.sync_video_adjust();
+            s.show_osd(format!("Video Hue: {:+.0}°", s.video_adjust.hue), None);
+        }
+        PaletteAction::ResetAllVideoTransforms => {
+            s.video_fit = VideoFitMode::Fit;
+            s.video_rotate_deg = 0;
+            s.video_flip = VideoFlip::None;
+            s.set_aspect_ratio("Default");
+            s.set_crop_ratio("Default");
+            s.video_adjust = crate::vlc::VideoAdjust::neutral();
+            s.sync_video_adjust();
+            s.show_osd("All Video Transforms & Filters Reset", None);
+        }
+
+        // Library, folders, and playlists
+        PaletteAction::PlayLibraryItem(item) => s.play_library_item(&item),
+        PaletteAction::EnqueueLibraryItem(item) => s.enqueue_library_item(&item),
+        PaletteAction::PlayRecentEntry(path, title, folder, is_audio) => {
+            let item = LibraryItem {
+                path: path.clone(),
+                file_path: Some(PathBuf::from(&path)),
+                title,
+                folder_name: folder,
+                folder_path: PathBuf::from(&path).parent().map(PathBuf::from),
+                kind: if is_audio {
+                    MediaKind::Audio
+                } else {
+                    MediaKind::Video
+                },
+                size_bytes: 0,
+                modified_epoch: 0,
+                duration_label: String::new(),
+            };
+            s.play_library_item(&item);
+        }
+        PaletteAction::SetLibrarySort(ord) => {
+            s.library_sort = ord;
+            s.show_osd(format!("Library Sort: {}", ord.label()), None);
+        }
+        PaletteAction::CycleLibrarySort => {
+            s.library_sort = s.library_sort.next();
+            s.show_osd(format!("Library Sort: {}", s.library_sort.label()), None);
+        }
+        PaletteAction::SetLibraryViewStyle(st) => {
+            s.library_view_style = st;
+            s.show_osd(
+                match st {
+                    LibraryViewStyle::Grid => "Library View: Grid",
+                    LibraryViewStyle::List => "Library View: List",
+                },
+                None,
+            );
+        }
+        PaletteAction::ToggleLibraryViewStyle => {
+            s.library_view_style = match s.library_view_style {
+                LibraryViewStyle::Grid => LibraryViewStyle::List,
+                LibraryViewStyle::List => LibraryViewStyle::Grid,
+            };
+            s.show_osd(
+                match s.library_view_style {
+                    LibraryViewStyle::Grid => "Library View: Grid",
+                    LibraryViewStyle::List => "Library View: List",
+                },
+                None,
+            );
+        }
+        PaletteAction::RescanLibrary => {
+            s.trigger_library_scan();
+            s.show_osd("Rescanning Library Folders…", None);
+        }
+        PaletteAction::ClearLibraryFolderFilter => {
+            s.library_folder_filter = None;
+            s.show_osd("Folder Filter Cleared", None);
+        }
+        PaletteAction::ClearLibrarySearch => {
+            s.library_search = TextEdit::new("");
+            s.show_osd("Library Search Cleared", None);
+        }
+        PaletteAction::TogglePinFolder(dir) => {
+            s.toggle_pin_folder(dir);
+            s.show_osd("Updated Pinned Folders", None);
+        }
+        PaletteAction::RemoveWatchedFolder(dir) => {
+            s.store.folders.retain(|f| f != &dir);
+            s.store.pinned_folders.retain(|f| f != &dir);
+            s.persist_library();
+            s.trigger_library_scan();
+            s.show_osd("Removed Watched Folder", None);
+        }
+        PaletteAction::OpenPinnedFolder(idx) => {
+            s.settings_open = false;
+            s.view_mode = ViewMode::Home;
+            s.library_section = LibrarySection::Pinned(idx);
+            s.library_folder_filter = None;
+        }
+        PaletteAction::OpenPlaylist(id) => {
+            s.settings_open = false;
+            s.view_mode = ViewMode::Home;
+            s.library_section = LibrarySection::Playlists;
+            s.active_playlist_id = Some(id);
+        }
+        PaletteAction::AddCurrentToPlaylist(id) => {
+            s.add_current_to_playlist(&id);
         }
     }
 }
