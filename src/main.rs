@@ -1,0 +1,520 @@
+mod icons;
+mod library;
+mod macos_icon;
+mod persistence;
+mod shortcuts;
+mod state;
+mod theme;
+mod ui;
+mod vlc;
+
+use std::path::PathBuf;
+
+use rune::{App, AppSpec, ColorScheme, MacWindowOptions, Waker};
+
+use crate::state::{AppState, InspectorTab, SettingsCategory, ViewMode};
+use crate::theme::ThemeMode;
+use crate::ui::root_view;
+
+fn is_headless_invocation() -> bool {
+    rune::is_headless()
+        || std::env::args().any(|a| {
+            matches!(
+                a.as_str(),
+                "--snap"
+                    | "--tree"
+                    | "--list-scenes"
+                    | "--script"
+                    | "--strip"
+                    | "--video"
+                    | "--trace"
+                    | "--frames"
+                    | "--first-pixels"
+            )
+        })
+}
+
+fn setup(s: &mut AppState, wake: Waker) {
+    s.engine.set_waker(wake);
+}
+
+fn poll(s: &mut AppState, _dt: f64, tx: &mut rune::Tx) -> bool {
+    s.sync_window_metadata(tx);
+    s.poll_engine()
+}
+
+fn default_state() -> AppState {
+    AppState::new(is_headless_invocation(), None, None)
+}
+
+fn main() {
+    let headless = is_headless_invocation();
+    if !headless {
+        rune::prewarm_gpu();
+    }
+    rune::set_app_id("com.stagefright5.ansuz");
+
+    let spec = AppSpec::<AppState> {
+        setup: Some(setup),
+        poll: Some(poll),
+        scenes: &[
+            ("home-dark", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Home;
+                s.settings_open = false;
+            }),
+            ("player-dark", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Player;
+                s.compact_library_open = false;
+                s.queue_open = false;
+                s.inspector_tab = None;
+                s.settings_open = false;
+            }),
+            ("player-light", |s| {
+                s.settings.theme_mode = ThemeMode::Light;
+                s.view_mode = ViewMode::Player;
+                s.compact_library_open = false;
+                s.queue_open = false;
+                s.inspector_tab = None;
+                s.settings_open = false;
+            }),
+            ("player-inspector", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Player;
+                s.compact_library_open = false;
+                s.queue_open = false;
+                s.inspector_tab = Some(InspectorTab::Subtitles);
+                s.settings_open = false;
+            }),
+            ("player-inspector-audio", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Player;
+                s.inspector_tab = Some(InspectorTab::Audio);
+                s.eq_enabled = true;
+                s.apply_eq_preset("Cinema");
+            }),
+            ("player-library-queue", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Player;
+                s.compact_library_open = true;
+                s.queue_open = true;
+                s.inspector_tab = None;
+                s.settings_open = false;
+            }),
+            ("settings-dark", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Player;
+                s.settings_open = true;
+                s.settings_category = SettingsCategory::General;
+                s.settings_advanced_open = true;
+            }),
+            ("settings-subtitles", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Player;
+                s.settings_open = true;
+                s.settings_category = SettingsCategory::Subtitles;
+                s.settings_advanced_open = true;
+            }),
+            ("settings-light", |s| {
+                s.settings.theme_mode = ThemeMode::Light;
+                s.view_mode = ViewMode::Home;
+                s.settings_open = true;
+                s.settings_category = SettingsCategory::General;
+                s.settings_advanced_open = false;
+            }),
+            ("player-subs-many", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Player;
+                s.active_popover = Some(crate::state::QuickPopover::Subtitles);
+                s.subtitle_tracks = (1..=38)
+                    .map(|i| vlc::TrackInfo {
+                        id: format!("s{i}"),
+                        name: format!("Track {i} - [Language {i}]"),
+                        language: None,
+                        codec: "SRT".into(),
+                        selected: i == 1,
+                        kind: vlc::TrackKind::Subtitle,
+                        width: 0,
+                        height: 0,
+                        channels: 0,
+                        sample_rate: 0,
+                    })
+                    .collect();
+            }),
+            ("player-context-menu", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Player;
+                s.context_menu = Some(crate::state::ContextMenuPos { x: 1120.0, y: 740.0 });
+            }),
+            ("player-resume-osd", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Player;
+                s.resume_prompt = Some(crate::state::ResumePrompt {
+                    path: "/demo/S01/The_Wand_S01E05.mp4".into(),
+                    position_ms: 412_000,
+                    shown_at: std::time::Instant::now(),
+                });
+                s.show_osd("Volume 115%", Some("↑"));
+            }),
+        ],
+        ..AppSpec::new(
+            "Ansuz",
+            (1280.0, 800.0),
+            default_state,
+            root_view,
+        )
+    };
+
+    let base = App::new(spec)
+        .color_scheme(ColorScheme::Dark)
+        .transparent(true)
+        .macos_window(MacWindowOptions::default())
+        .on_key_capture(shortcuts::handle_key_capture)
+        .on_open_files(|s, files, _| {
+            s.open_paths(files);
+        });
+
+    let app = shortcuts::native_menu_items()
+        .into_iter()
+        .fold(base, App::menu_item);
+
+    let handle = app.handle();
+    let ready_handle = handle.clone();
+
+    // Support opening a file passed via CLI argument when launching interactively
+    let cli_media: Vec<PathBuf> = if headless {
+        Vec::new()
+    } else {
+        rune::extra_args()
+            .iter()
+            .map(PathBuf::from)
+            .filter(|p| p.exists())
+            .collect()
+    };
+
+    app.init(move || AppState::new(headless, Some(handle), None))
+        .on_ready(move |_| {
+            let h = ready_handle.clone();
+            let cli = cli_media.clone();
+            h.update(move |s, tx| {
+                let scheme = s.color_scheme();
+                tx.set_color_scheme(scheme);
+                s.sync_dock_icon(true);
+                s.sync_window_metadata(tx);
+                if !cli.is_empty() {
+                    s.open_paths(&cli);
+                } else if s.settings.auto_scan_folders && !s.store.folders.is_empty() {
+                    s.trigger_library_scan();
+                }
+            });
+        })
+        .run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::{natural_cmp, parse_m3u_playlist, SortOrder};
+    use crate::persistence::{AppSettings, SubtitleAutoDetect};
+    use crate::vlc::PlaybackStatus;
+    use rune::{Env, Runtime};
+
+    fn headless_rt() -> Runtime<AppState> {
+        let mut rt = Runtime::new(
+            AppState::new(true, None, None),
+            root_view,
+            (1280.0, 800.0),
+            Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+        );
+        rt.state.view_mode = ViewMode::Player;
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn natural_episode_sorting_orders_correctly() {
+        let mut eps = vec!["S01E10.mp4", "S01E02.mp4", "S01E01.mp4", "S01E11.mp4"];
+        eps.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(eps, vec!["S01E01.mp4", "S01E02.mp4", "S01E10.mp4", "S01E11.mp4"]);
+    }
+
+    #[test]
+    fn m3u_parser_extracts_titles_and_urls() {
+        let sample = "#EXTM3U\n#EXTINF:-1,Lofi Radio\nhttps://example.com/lofi.m3u8\nhttps://example.com/raw.mp3\n";
+        let streams = parse_m3u_playlist(sample, "Test");
+        assert_eq!(streams.len(), 2);
+        assert_eq!(streams[0].name, "Lofi Radio");
+        assert_eq!(streams[0].url, "https://example.com/lofi.m3u8");
+        assert_eq!(streams[1].name, "raw.mp3");
+    }
+
+    #[test]
+    fn settings_json_round_trip() {
+        let mut s = AppSettings::default();
+        s.accent_hex = "#10B981".into();
+        s.subtitle_auto_detect = SubtitleAutoDetect::ExactMatch;
+        s.allow_volume_boost_200 = false;
+        let json = serde_json::to_string(&s).unwrap();
+        let parsed: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.accent_hex, "#10B981");
+        assert_eq!(parsed.subtitle_auto_detect, SubtitleAutoDetect::ExactMatch);
+        assert!(!parsed.allow_volume_boost_200);
+    }
+
+    #[test]
+    fn queue_reorder_and_remove_preserves_playing_index() {
+        let mut s = AppState::new(true, None, None);
+        assert_eq!(s.queue.len(), 3);
+        assert_eq!(s.queue_index, Some(0));
+        s.move_queue_item(0, 2);
+        assert_eq!(s.queue_index, Some(2));
+        s.remove_queue_item(0);
+        assert_eq!(s.queue.len(), 2);
+        assert_eq!(s.queue_index, Some(1));
+    }
+
+    #[test]
+    fn headless_play_pause_and_inspector_interactions() {
+        let mut rt = headless_rt();
+        assert_eq!(rt.state.status, PlaybackStatus::Playing);
+
+        let (px, py) = rt.find("ctrl-play-pause").expect("play button mounted");
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.status, PlaybackStatus::Paused);
+
+        let (ix, iy) = rt.find("ctrl-inspector-toggle").expect("inspector toggle");
+        rt.pointer_down(ix, iy);
+        rt.pointer_up(ix, iy);
+        rt.frame(2.0 / 60.0);
+        assert_eq!(rt.state.inspector_tab, Some(InspectorTab::Subtitles));
+        assert!(rt.find("player-inspector-sidebar").is_some());
+    }
+
+    #[test]
+    fn headless_seek_and_cone_volume_drag() {
+        let mut rt = headless_rt();
+        let (sx, sy) = rt.find("ctrl-seek-bar").expect("seek bar");
+        rt.pointer_down(sx + 40.0, sy);
+        rt.pointer_move(sx + 90.0, sy);
+        rt.pointer_up(sx + 90.0, sy);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.position > 0.0 && rt.state.position <= 1.0);
+
+        let (vx, vy) = rt.find("ctrl-volume-cone").expect("cone volume");
+        rt.pointer_down(vx + 30.0, vy);
+        rt.pointer_move(vx + 36.0, vy);
+        rt.pointer_up(vx + 36.0, vy);
+        rt.frame(2.0 / 60.0);
+        assert!(rt.state.volume >= 100 && rt.state.volume <= 200);
+    }
+
+    #[test]
+    fn headless_library_sort_and_settings_theme_switch() {
+        let mut rt = headless_rt();
+        // Navigate to Home via the top bar VLC cone button (real user flow)
+        let (hx, hy) = rt.find("top-cone-home").expect("home cone button");
+        rt.pointer_down(hx, hy);
+        rt.pointer_up(hx, hy);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.view_mode, ViewMode::Home);
+
+        let (sort_x, sort_y) = rt.find("lib-sort-btn").expect("sort button");
+        rt.pointer_down(sort_x, sort_y);
+        rt.pointer_up(sort_x, sort_y);
+        rt.frame(2.0 / 60.0);
+        assert_eq!(rt.state.library_sort, SortOrder::DateDesc);
+
+        let (set_x, set_y) = rt.find("home-settings-btn").expect("settings btn");
+        rt.pointer_down(set_x, set_y);
+        rt.pointer_up(set_x, set_y);
+        rt.frame(3.0 / 60.0);
+        assert!(rt.state.settings_open);
+
+        // Switching accent color updates theme hex
+        let (acc_x, acc_y) = rt.find("accent-emerald").expect("emerald accent swatch");
+        rt.pointer_down(acc_x, acc_y);
+        rt.pointer_up(acc_x, acc_y);
+        rt.frame(4.0 / 60.0);
+        assert_eq!(rt.state.settings.accent_hex, "#10B981");
+
+        // Clicking Close closes settings modal
+        let (cx, cy) = rt.find("settings-close-btn").expect("settings close btn");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(5.0 / 60.0);
+        assert!(!rt.state.settings_open);
+    }
+
+    #[test]
+    fn audit_fixes_scrollability_pip_clamping_search_and_non_colliding_rows() {
+        use rune::WheelEvent;
+
+        // 1. Settings search matches inner keywords (not just category labels)
+        assert!(SettingsCategory::Audio.matches_query("avsamplebuffer"));
+        assert!(SettingsCategory::Audio.matches_query("boost"));
+        assert!(SettingsCategory::General.matches_query("icon"));
+        assert!(SettingsCategory::Controls.matches_query("wheel"));
+        assert!(!SettingsCategory::Network.matches_query("avsamplebuffer"));
+
+        // 2. Auto-hide transition triggers redraw in poll_engine()
+        let mut s = AppState::new(true, None, None);
+        s.controls_pinned_visible = false;
+        s.settings.auto_hide_controls = true;
+        s.settings.auto_hide_delay_sec = 0.0;
+        s.last_chrome_visible = true;
+        assert!(!s.should_show_chrome());
+        assert!(s.poll_engine(), "poll_engine must report changed when chrome hides");
+
+        // 3. Compact PiP viewport (520x310) clamps context menu & popovers cleanly inside bounds
+        let mut pip_rt = Runtime::new(
+            AppState::new(true, None, None),
+            root_view,
+            (520.0, 310.0),
+            Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+        );
+        pip_rt.state.view_mode = ViewMode::Player;
+        pip_rt.state.context_menu = Some(crate::state::ContextMenuPos { x: 500.0, y: 290.0 });
+        pip_rt.frame(0.0);
+        let (mx, my) = pip_rt.find("ctx-menu-panel").expect("clamped context menu mounted");
+        assert!(mx > 0.0 && mx < 520.0 && my > 0.0 && my < 310.0);
+
+        // 4. Queue remove button does NOT bubble to play the row
+        let mut rt = headless_rt();
+        let (qx, qy) = rt.find("ctrl-queue-toggle").expect("queue toggle");
+        rt.pointer_down(qx, qy);
+        rt.pointer_up(qx, qy);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.queue_open);
+        let initial_path = rt.state.current_path.clone();
+        let (rx, ry) = rt.find("queue-remove-2").expect("queue remove btn");
+        rt.pointer_down(rx, ry);
+        rt.pointer_up(rx, ry);
+        rt.frame(2.0 / 60.0);
+        assert_eq!(rt.state.queue.len(), 2);
+        assert_eq!(rt.state.current_path, initial_path);
+
+        // 5. Scroll wheel over video stage adjusts volume smoothly
+        let before_vol = rt.state.volume;
+        let (sx, sy) = rt.find("player-stage-interact").expect("video stage");
+        rt.wheel_event(WheelEvent::new(0.0, 32.0).at(sx, sy));
+        rt.frame(3.0 / 60.0);
+        assert!(rt.state.volume > before_vol, "wheel up should raise volume");
+
+        // 6. Dark/Light App Icon selector updates AppIconStyle cleanly
+        let (hx, hy) = rt.find("top-cone-home").expect("home cone btn");
+        rt.pointer_down(hx, hy);
+        rt.pointer_up(hx, hy);
+        rt.frame(4.0 / 60.0);
+        let (stx, sty) = rt.find("home-settings-btn").expect("settings btn");
+        rt.pointer_down(stx, sty);
+        rt.pointer_up(stx, sty);
+        rt.frame(5.0 / 60.0);
+        let (lx, ly) = rt.find("icon-opt-light").expect("light app icon card");
+        rt.pointer_down(lx, ly);
+        rt.pointer_up(lx, ly);
+        rt.frame(6.0 / 60.0);
+        assert_eq!(
+            rt.state.settings.app_icon_style,
+            crate::persistence::AppIconStyle::Light
+        );
+    }
+
+    #[test]
+    fn real_bundled_libvlc_decodes_test_media() {
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        // Ensure staged vendor/vlc exists
+        let vlc_dir = vlc::loader::discover_vlc_runtime_dir().expect("discover staged VLC runtime");
+        assert!(vlc_dir.join("libvlc.dylib").exists());
+
+        // Generate a tiny 1.5s test video with tone audio via ffmpeg
+        let tmp_vid = std::env::temp_dir().join("ansuz_smoke_test.mp4");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=3.0:size=320x180:rate=24",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=3.0",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                tmp_vid.to_str().unwrap(),
+            ])
+            .status()
+            .expect("ffmpeg available");
+        assert!(status.success(), "ffmpeg failed to generate smoke clip");
+
+        let handle = vlc::engine::spawn_libvlc_engine("avsamplebuffer", None, None)
+            .expect("spawn real libVLC 4 engine with avsamplebuffer");
+        handle.send(vlc::EngineCommand::SetMute(true));
+        handle.send(vlc::EngineCommand::Open {
+            source: vlc::MediaSource::File(tmp_vid.clone()),
+            start_time_ms: None,
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut saw_ready = false;
+        let mut saw_playing = false;
+        let mut saw_dims = false;
+        while Instant::now() < deadline {
+            for ev in handle.drain_events() {
+                match ev {
+                    vlc::EngineEvent::Ready { vlc_version, .. } => {
+                        assert!(vlc_version.starts_with('4'), "expected VLC 4, got {vlc_version}");
+                        saw_ready = true;
+                    }
+                    vlc::EngineEvent::VideoDimensionsChanged { width, height } => {
+                        assert_eq!((width, height), (320, 180));
+                        saw_dims = true;
+                    }
+                    vlc::EngineEvent::StatusChanged(PlaybackStatus::Playing) => {
+                        saw_playing = true;
+                    }
+                    _ => {}
+                }
+            }
+            if saw_ready && saw_playing && saw_dims {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        // Exercise live controls on real libVLC player before clean teardown
+        handle.send(vlc::EngineCommand::SetVolume(125));
+        handle.send(vlc::EngineCommand::SetRate(1.5));
+        handle.send(vlc::EngineCommand::SetSubDelayMs(150));
+        handle.send(vlc::EngineCommand::SetEqualizer {
+            enabled: true,
+            preamp: 1.5,
+            bands: [3.0, 2.0, 1.0, 0.0, 0.0, 1.0, 2.0, 2.0, 1.0, 0.0],
+        });
+        std::thread::sleep(Duration::from_millis(120));
+        handle.send(vlc::EngineCommand::Stop);
+        drop(handle);
+        let _ = std::fs::remove_file(&tmp_vid);
+
+        assert!(saw_ready, "libVLC did not emit Ready event");
+        assert!(saw_playing, "libVLC did not enter Playing state");
+        assert!(saw_dims, "libVLC did not deliver vmem video dimensions");
+    }
+}
