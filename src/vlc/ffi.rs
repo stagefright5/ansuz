@@ -231,6 +231,7 @@ pub type FnNew = unsafe extern "C" fn(c_int, *const *const c_char) -> *mut libvl
 pub type FnRelease = unsafe extern "C" fn(*mut libvlc_instance_t);
 pub type FnGetVersion = unsafe extern "C" fn() -> *const c_char;
 pub type FnFree = unsafe extern "C" fn(*mut c_void);
+pub type FnConfigPutInt = unsafe extern "C" fn(*const c_char, i64);
 
 pub type FnMediaNewPath = unsafe extern "C" fn(*const c_char) -> *mut libvlc_media_t;
 pub type FnMediaNewLocation = unsafe extern "C" fn(*const c_char) -> *mut libvlc_media_t;

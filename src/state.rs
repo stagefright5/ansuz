@@ -10,9 +10,10 @@ use crate::library::{
     sibling_media_files, LibraryItem, MediaKind, SortOrder,
 };
 use crate::persistence::{
-    is_audio_file, is_subtitle_file, load_library_store, load_settings, now_epoch_secs,
-    save_library_store, save_settings, AppSettings, PersistedLibrary, ResumeEntry, SavedPlaylist,
-    SavedStream,
+    canonical_media_key, format_subtitle_size_label, is_audio_file, is_subtitle_file,
+    load_library_store, load_settings, now_epoch_secs, save_library_store, save_settings,
+    AppSettings, MediaPrefs, PersistedLibrary, ResumeEntry, SavedPlaylist, SavedStream,
+    SubtitleAppearance,
 };
 use crate::theme::{ThemeMode, VlcTokens};
 use crate::vlc::{
@@ -154,7 +155,7 @@ impl SettingsCategory {
                 "video hardware decoding videotoolbox software deinterlace drop late frames fit fill original crop aspect"
             }
             Self::Audio => {
-                "audio output module avsamplebuffer auhal coreaudio spatial airpods volume boost 200% cone time stretch pitch startup"
+                "audio output module avsamplebuffer auhal coreaudio spatial airpods volume boost 200% meter time stretch pitch startup"
             }
             Self::Subtitles => {
                 "subtitles auto-detect precision fuzziness language srt ass outline font size color silver white yellow gold cyan bold background opacity"
@@ -218,6 +219,24 @@ pub enum VideoFlip {
     Vertical,
 }
 
+impl VideoFlip {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Horizontal => "Horizontal",
+            Self::Vertical => "Vertical",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "Horizontal" => Self::Horizontal,
+            "Vertical" => Self::Vertical,
+            _ => Self::None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VideoFitMode {
     #[default]
@@ -242,6 +261,42 @@ impl VideoFitMode {
             Self::Original => "1:1 Original",
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fit => "Fit",
+            Self::Fill => "Fill",
+            Self::Original => "Original",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "Fill" => Self::Fill,
+            "Original" | "1:1 Original" => Self::Original,
+            _ => Self::Fit,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingMediaRestore {
+    pub path: String,
+    pub opened_at: Instant,
+    pub audio_track_id: Option<String>,
+    pub audio_track_name: Option<String>,
+    pub audio_track_index: Option<usize>,
+    pub audio_applied: bool,
+
+    pub subtitle_pref_set: bool,
+    pub subtitle_disabled: bool,
+    pub subtitle_track_id: Option<String>,
+    pub subtitle_track_name: Option<String>,
+    pub subtitle_track_index: Option<usize>,
+    pub subtitle_applied: bool,
+
+    pub external_subtitles_pending: Vec<PathBuf>,
+    pub post_play_params_applied: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -430,8 +485,10 @@ pub struct AppState {
 
     // Persisted stores
     pub settings: AppSettings,
+    pub global_subtitle_defaults: SubtitleAppearance,
     pub store: PersistedLibrary,
     pub custom_accent_input: TextEdit,
+    pub pending_restore: Option<PendingMediaRestore>,
 
     // Transient UX
     pub osd: Option<OsdMessage>,
@@ -529,6 +586,8 @@ impl AppState {
         );
         let accent_init = settings.accent_hex.clone();
         let default_vol = settings.default_volume;
+        let initial_sub_scale = settings.subtitle_scale.clamp(0.4, 3.0);
+        let global_subtitle_defaults = SubtitleAppearance::from_settings(&settings);
         let view_mode = if settings.open_on_home {
             ViewMode::Home
         } else {
@@ -604,7 +663,7 @@ impl AppState {
             active_audio_device: None,
 
             sub_delay_ms: 0,
-            sub_scale: 1.0,
+            sub_scale: initial_sub_scale,
             audio_delay_ms: 0,
             eq_enabled: false,
             eq_preset: "Flat".into(),
@@ -637,8 +696,10 @@ impl AppState {
             scanning_library: false,
 
             settings,
+            global_subtitle_defaults,
             store,
             custom_accent_input: TextEdit::new(&accent_init),
+            pending_restore: None,
 
             osd: None,
             resume_prompt: None,
@@ -1074,6 +1135,9 @@ impl AppState {
                 }
                 EngineEvent::StatusChanged(status) => {
                     self.status = status;
+                    if matches!(status, PlaybackStatus::Playing) {
+                        self.apply_pending_restore_on_playing();
+                    }
                 }
                 EngineEvent::TimeChanged { time_ms, position } => {
                     self.time_ms = time_ms;
@@ -1108,6 +1172,7 @@ impl AppState {
                         self.current_title = meta.title.clone();
                     }
                     self.media_meta = meta;
+                    self.apply_pending_restore_on_tracks();
                 }
                 EngineEvent::AudioDevicesUpdated { devices, active_id } => {
                     self.audio_devices = devices;
@@ -1136,13 +1201,28 @@ impl AppState {
         if !self.settings.save_resume_positions && !self.settings.save_recent_history {
             return;
         }
-        let Some(path) = &self.current_path else { return };
+        let Some(path) = self.current_path.clone() else { return };
+
+        // Do not overwrite an existing saved resume timestamp with ~0:00 while the
+        // Resume banner is still awaiting the user's choice.
+        let preserve_existing_pos = self.resume_prompt.is_some() && self.time_ms < 8_000;
+        let existing = self.store.resume_map.get(&path).cloned();
+        let (pos_ms, dur_ms) = if preserve_existing_pos {
+            if let Some(ex) = existing {
+                (ex.position_ms, ex.duration_ms.max(self.duration_ms))
+            } else {
+                (self.time_ms, self.duration_ms)
+            }
+        } else {
+            (self.time_ms, self.duration_ms)
+        };
+
         let entry = ResumeEntry {
             path: path.clone(),
             title: self.current_title.clone(),
             folder_name: self.current_folder.clone(),
-            position_ms: self.time_ms,
-            duration_ms: self.duration_ms,
+            position_ms: pos_ms,
+            duration_ms: dur_ms,
             is_audio: self.current_is_audio,
             last_played_epoch: now_epoch_secs(),
         };
@@ -1150,11 +1230,344 @@ impl AppState {
             self.store.resume_map.insert(path.clone(), entry.clone());
         }
         if self.settings.save_recent_history {
-            self.store.recent.retain(|r| &r.path != path);
+            self.store.recent.retain(|r| r.path != path);
             self.store.recent.insert(0, entry);
             self.store.recent.truncate(40);
         }
         self.persist_library();
+    }
+
+    pub fn flush_on_quit(&mut self) {
+        self.record_resume_progress();
+        self.persist_settings();
+        self.persist_library();
+        self.engine.send(EngineCommand::Shutdown);
+    }
+
+    pub fn lookup_media_prefs(&self, path: &str) -> Option<MediaPrefs> {
+        let key = canonical_media_key(path);
+        self.store
+            .media_prefs
+            .get(&key)
+            .or_else(|| self.store.media_prefs.get(path))
+            .cloned()
+    }
+
+    fn update_current_media_prefs(&mut self, f: impl FnOnce(&mut MediaPrefs)) {
+        let Some(path) = self.current_path.clone() else {
+            return;
+        };
+        let key = canonical_media_key(&path);
+        // Migrate raw key if canonical key differs
+        if key != path {
+            if let Some(old) = self.store.media_prefs.remove(&path) {
+                self.store.media_prefs.entry(key.clone()).or_insert(old);
+            }
+        }
+        let entry = self.store.media_prefs.entry(key).or_default();
+        f(entry);
+        self.persist_library();
+    }
+
+    fn arm_pending_restore(&mut self, path: &str, prefs: Option<&MediaPrefs>) {
+        let mut pending = PendingMediaRestore {
+            path: path.to_string(),
+            opened_at: Instant::now(),
+            audio_track_id: None,
+            audio_track_name: None,
+            audio_track_index: None,
+            audio_applied: true,
+            subtitle_pref_set: false,
+            subtitle_disabled: false,
+            subtitle_track_id: None,
+            subtitle_track_name: None,
+            subtitle_track_index: None,
+            subtitle_applied: false,
+            external_subtitles_pending: Vec::new(),
+            post_play_params_applied: false,
+        };
+        if let Some(p) = prefs {
+            if p.audio_track_id.is_some()
+                || p.audio_track_name.is_some()
+                || p.audio_track_index.is_some()
+            {
+                pending.audio_track_id = p.audio_track_id.clone();
+                pending.audio_track_name = p.audio_track_name.clone();
+                pending.audio_track_index = p.audio_track_index;
+                pending.audio_applied = false;
+            }
+            if p.subtitle_pref_set {
+                pending.subtitle_pref_set = true;
+                pending.subtitle_disabled = p.subtitle_disabled;
+                pending.subtitle_track_id = p.subtitle_track_id.clone();
+                pending.subtitle_track_name = p.subtitle_track_name.clone();
+                pending.subtitle_track_index = p.subtitle_track_index;
+                pending.subtitle_applied = false;
+            }
+            pending.external_subtitles_pending = p
+                .external_subtitles
+                .iter()
+                .map(PathBuf::from)
+                .filter(|fp| self.headless || fp.exists())
+                .collect();
+        }
+        self.pending_restore = Some(pending);
+    }
+
+    fn apply_media_params_to_engine(&self) {
+        self.engine.send(EngineCommand::SetSubScale(self.sub_scale));
+        self.engine
+            .send(EngineCommand::SetSubDelayMs(self.sub_delay_ms));
+        self.engine
+            .send(EngineCommand::SetAudioDelayMs(self.audio_delay_ms));
+        if self.volume != 100 {
+            self.engine.send(EngineCommand::SetVolume(self.volume));
+        }
+        if self.muted {
+            self.engine.send(EngineCommand::SetMute(true));
+        }
+        if (self.rate - 1.0).abs() > 0.01 {
+            self.engine.send(EngineCommand::SetRate(self.rate));
+        }
+        let ar = if self.aspect_ratio == "Default" {
+            None
+        } else {
+            Some(self.aspect_ratio.clone())
+        };
+        self.engine.send(EngineCommand::SetAspectRatio(ar));
+        let (cn, cd) = match self.crop_ratio.as_str() {
+            "16:9" => (16, 9),
+            "21:9" => (21, 9),
+            "4:3" => (4, 3),
+            "1:1" => (1, 1),
+            _ => (0, 0),
+        };
+        self.engine.send(EngineCommand::SetCropRatio(cn, cd));
+        let vid_scale = if self.video_fit == VideoFitMode::Original {
+            1.0
+        } else {
+            0.0
+        };
+        self.engine.send(EngineCommand::SetVideoScale(vid_scale));
+        self.sync_video_adjust();
+    }
+
+    fn apply_pending_restore_on_playing(&mut self) {
+        let Some(pending) = &mut self.pending_restore else {
+            return;
+        };
+        let ext_subs: Vec<PathBuf> = pending.external_subtitles_pending.drain(..).collect();
+        let need_params = !pending.post_play_params_applied;
+        pending.post_play_params_applied = true;
+
+        for sub in ext_subs {
+            self.engine.send(EngineCommand::AddSubtitleFile(sub));
+        }
+        if need_params {
+            self.apply_media_params_to_engine();
+        }
+    }
+
+    fn apply_pending_restore_on_tracks(&mut self) {
+        let Some(mut pending) = self.pending_restore.take() else {
+            return;
+        };
+        if self.current_path.as_deref() != Some(pending.path.as_str()) {
+            return;
+        }
+        let allow_index_fallback = pending.opened_at.elapsed() >= Duration::from_millis(600);
+
+        // 1. Restore saved Audio track
+        if !pending.audio_applied && !self.audio_tracks.is_empty() {
+            let matched = pending
+                .audio_track_id
+                .as_deref()
+                .and_then(|id| self.audio_tracks.iter().find(|t| t.id == id))
+                .or_else(|| {
+                    pending
+                        .audio_track_name
+                        .as_deref()
+                        .and_then(|name| self.audio_tracks.iter().find(|t| t.name == name))
+                })
+                .or_else(|| {
+                    if pending.audio_track_id.is_none() || allow_index_fallback {
+                        pending
+                            .audio_track_index
+                            .and_then(|idx| self.audio_tracks.get(idx))
+                    } else {
+                        None
+                    }
+                })
+                .map(|t| (t.id.clone(), t.selected));
+
+            if let Some((matched_id, already_selected)) = matched {
+                pending.audio_applied = true;
+                if !already_selected {
+                    for at in &mut self.audio_tracks {
+                        at.selected = at.id == matched_id;
+                    }
+                    self.engine.send(EngineCommand::SelectTrack {
+                        kind: TrackKind::Audio,
+                        track_id: Some(matched_id),
+                    });
+                }
+            }
+        }
+
+        // 2. Restore saved Subtitle track (or explicit Off), or default preferred language
+        if pending.subtitle_pref_set {
+            if pending.subtitle_disabled {
+                if self.subtitle_tracks.iter().any(|t| t.selected) {
+                    for st in &mut self.subtitle_tracks {
+                        st.selected = false;
+                    }
+                    self.engine.send(EngineCommand::SelectTrack {
+                        kind: TrackKind::Subtitle,
+                        track_id: None,
+                    });
+                }
+            } else if !pending.subtitle_applied && !self.subtitle_tracks.is_empty() {
+                let matched = pending
+                    .subtitle_track_id
+                    .as_deref()
+                    .and_then(|id| self.subtitle_tracks.iter().find(|t| t.id == id))
+                    .or_else(|| {
+                        pending
+                            .subtitle_track_name
+                            .as_deref()
+                            .and_then(|name| self.subtitle_tracks.iter().find(|t| t.name == name))
+                    })
+                    .or_else(|| {
+                        if pending.external_subtitles_pending.is_empty()
+                            && (pending.subtitle_track_id.is_none() || allow_index_fallback)
+                        {
+                            pending
+                                .subtitle_track_index
+                                .and_then(|idx| self.subtitle_tracks.get(idx))
+                        } else {
+                            None
+                        }
+                    })
+                    .map(|t| (t.id.clone(), t.selected));
+
+                if let Some((matched_id, already_selected)) = matched {
+                    pending.subtitle_applied = true;
+                    if !already_selected {
+                        for st in &mut self.subtitle_tracks {
+                            st.selected = st.id == matched_id;
+                        }
+                        self.engine.send(EngineCommand::SelectTrack {
+                            kind: TrackKind::Subtitle,
+                            track_id: Some(matched_id),
+                        });
+                    }
+                }
+            }
+        } else if !pending.subtitle_applied && !self.subtitle_tracks.is_empty() {
+            let pref_lang = self.settings.default_subtitle_lang.as_str();
+            if pref_lang.eq_ignore_ascii_case("Off") {
+                if self.subtitle_tracks.iter().any(|t| t.selected) {
+                    for st in &mut self.subtitle_tracks {
+                        st.selected = false;
+                    }
+                    self.engine.send(EngineCommand::SelectTrack {
+                        kind: TrackKind::Subtitle,
+                        track_id: None,
+                    });
+                }
+                pending.subtitle_applied = true;
+            } else {
+                let needles: &[&str] = match pref_lang {
+                    "English" => &["en", "eng", "english"],
+                    "Japanese" => &["ja", "jpn", "japanese"],
+                    "Spanish" => &["es", "spa", "spanish"],
+                    _ => &[],
+                };
+                if !needles.is_empty() {
+                    if let Some((matched_id, already_selected)) = self
+                        .subtitle_tracks
+                        .iter()
+                        .find(|t| {
+                            let lang = t
+                                .language
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            let name = t.name.to_ascii_lowercase();
+                            needles.iter().any(|n| lang == *n || name.contains(n))
+                        })
+                        .map(|t| (t.id.clone(), t.selected))
+                    {
+                        pending.subtitle_applied = true;
+                        if !already_selected {
+                            for st in &mut self.subtitle_tracks {
+                                st.selected = st.id == matched_id;
+                            }
+                            self.engine.send(EngineCommand::SelectTrack {
+                                kind: TrackKind::Subtitle,
+                                track_id: Some(matched_id),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        self.pending_restore = Some(pending);
+    }
+
+    pub fn add_subtitle_file(&mut self, path: PathBuf) {
+        let path_str = path.to_string_lossy().into_owned();
+        let file_name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned());
+        if let Some(pending) = &mut self.pending_restore {
+            pending.subtitle_disabled = false;
+            pending.subtitle_applied = true;
+        }
+        self.engine.send(EngineCommand::AddSubtitleFile(path));
+        self.update_current_media_prefs(|p| {
+            if !p.external_subtitles.contains(&path_str) {
+                p.external_subtitles.push(path_str);
+            }
+            p.subtitle_pref_set = true;
+            p.subtitle_disabled = false;
+            p.subtitle_track_id = None;
+            p.subtitle_track_name = file_name;
+            p.subtitle_track_index = None;
+        });
+    }
+
+    pub fn reset_current_media_prefs(&mut self) {
+        if let Some(path) = self.current_path.clone() {
+            let key = canonical_media_key(&path);
+            self.store.media_prefs.remove(&key);
+            self.store.media_prefs.remove(&path);
+            self.persist_library();
+        }
+        self.pending_restore = None;
+        // Restore global subtitle defaults and neutral per-video overrides
+        self.sub_scale = self.global_subtitle_defaults.scale;
+        self.settings.subtitle_scale = self.global_subtitle_defaults.scale;
+        self.settings.subtitle_font_size = format_subtitle_size_label(self.sub_scale);
+        self.settings.subtitle_color = self.global_subtitle_defaults.color.clone();
+        self.settings.subtitle_outline = self.global_subtitle_defaults.outline;
+        self.settings.subtitle_outline_thickness =
+            self.global_subtitle_defaults.outline_thickness.clone();
+        self.settings.subtitle_bg_opacity = self.global_subtitle_defaults.bg_opacity;
+        self.settings.subtitle_bold = self.global_subtitle_defaults.bold;
+        self.sub_delay_ms = 0;
+        self.audio_delay_ms = 0;
+        self.rate = self.settings.default_playback_speed;
+        self.video_flip = VideoFlip::None;
+        self.video_rotate_deg = 0;
+        self.video_fit = VideoFitMode::from_str(&self.settings.default_fit_mode);
+        self.aspect_ratio = "Default".into();
+        self.crop_ratio = "Default".into();
+        self.video_adjust = VideoAdjust::neutral();
+        self.sync_subtitle_style();
+        self.apply_media_params_to_engine();
+        self.show_osd("Reset Saved Settings for Current Video", None);
     }
 
     pub fn open_paths(&mut self, paths: &[PathBuf]) {
@@ -1164,7 +1577,7 @@ impl AppState {
         // If all dropped/picked files are subtitles while playing, attach them immediately!
         if paths.iter().all(|p| is_subtitle_file(p)) && self.current_path.is_some() {
             for p in paths {
-                self.engine.send(EngineCommand::AddSubtitleFile(p.clone()));
+                self.add_subtitle_file(p.clone());
             }
             self.show_osd(format!("Loaded {} subtitle file(s)", paths.len()), None);
             return;
@@ -1210,7 +1623,7 @@ impl AppState {
         self.play_queue_index(start_idx);
 
         for sub in sub_files {
-            self.engine.send(EngineCommand::AddSubtitleFile(sub));
+            self.add_subtitle_file(sub);
         }
     }
 
@@ -1309,10 +1722,77 @@ impl AppState {
         self.time_ms = 0;
         self.duration_ms = 0;
         self.position = 0.0;
+        self.video_tracks.clear();
+        self.audio_tracks.clear();
+        self.subtitle_tracks.clear();
         self.ab_loop_a = None;
         self.ab_loop_b = None;
         self.last_error = None;
         self.last_pointer_move = Instant::now();
+
+        // Restore saved per-video preferences (tracks, subtitle appearance, sync, framing)
+        let saved_prefs = self.lookup_media_prefs(&item.path);
+        let eff_scale = saved_prefs
+            .as_ref()
+            .and_then(|p| p.sub_scale)
+            .unwrap_or(self.global_subtitle_defaults.scale)
+            .clamp(0.4, 3.0);
+        self.sub_scale = eff_scale;
+        self.settings.subtitle_scale = eff_scale;
+        self.settings.subtitle_font_size = format_subtitle_size_label(eff_scale);
+        self.settings.subtitle_color = saved_prefs
+            .as_ref()
+            .and_then(|p| p.sub_color.clone())
+            .unwrap_or_else(|| self.global_subtitle_defaults.color.clone());
+        let eff_outline = saved_prefs
+            .as_ref()
+            .and_then(|p| p.sub_outline_thickness.clone())
+            .unwrap_or_else(|| self.global_subtitle_defaults.outline_thickness.clone());
+        self.settings.subtitle_outline = eff_outline != "None";
+        self.settings.subtitle_outline_thickness = eff_outline;
+        self.settings.subtitle_bg_opacity = saved_prefs
+            .as_ref()
+            .and_then(|p| p.sub_bg_opacity)
+            .unwrap_or(self.global_subtitle_defaults.bg_opacity)
+            .clamp(0, 100);
+        self.settings.subtitle_bold = saved_prefs
+            .as_ref()
+            .and_then(|p| p.sub_bold)
+            .unwrap_or(self.global_subtitle_defaults.bold);
+
+        self.sub_delay_ms = saved_prefs.as_ref().map(|p| p.sub_delay_ms).unwrap_or(0);
+        self.audio_delay_ms = saved_prefs.as_ref().map(|p| p.audio_delay_ms).unwrap_or(0);
+        self.rate = saved_prefs
+            .as_ref()
+            .and_then(|p| p.rate)
+            .unwrap_or(self.settings.default_playback_speed)
+            .clamp(0.25, 4.0);
+        self.aspect_ratio = saved_prefs
+            .as_ref()
+            .and_then(|p| p.aspect_ratio.clone())
+            .unwrap_or_else(|| "Default".into());
+        self.crop_ratio = saved_prefs
+            .as_ref()
+            .and_then(|p| p.crop_ratio.clone())
+            .unwrap_or_else(|| "Default".into());
+        self.video_fit = saved_prefs
+            .as_ref()
+            .and_then(|p| p.video_fit.as_deref())
+            .map(VideoFitMode::from_str)
+            .unwrap_or_else(|| VideoFitMode::from_str(&self.settings.default_fit_mode));
+        self.video_flip = saved_prefs
+            .as_ref()
+            .and_then(|p| p.video_flip.as_deref())
+            .map(VideoFlip::from_str)
+            .unwrap_or(VideoFlip::None);
+        self.video_rotate_deg = saved_prefs
+            .as_ref()
+            .and_then(|p| p.video_rotate_deg)
+            .unwrap_or(0);
+        self.video_adjust = saved_prefs
+            .as_ref()
+            .and_then(|p| p.video_adjust.clone())
+            .unwrap_or_else(VideoAdjust::neutral);
 
         // Check saved resume position (>10s and <92%)
         self.resume_prompt = None;
@@ -1328,19 +1808,15 @@ impl AppState {
             }
         }
 
+        // Push subtitle appearance into libVLC BEFORE opening media so freetype starts styled!
+        self.sync_subtitle_style();
+        self.arm_pending_restore(&item.path, saved_prefs.as_ref());
+
         self.engine.send(EngineCommand::Open {
             source: item.source,
             start_time_ms: None,
         });
-        if self.volume != 100 {
-            self.engine.send(EngineCommand::SetVolume(self.volume));
-        }
-        if self.muted {
-            self.engine.send(EngineCommand::SetMute(true));
-        }
-        if (self.rate - 1.0).abs() > 0.01 {
-            self.engine.send(EngineCommand::SetRate(self.rate));
-        }
+        self.apply_media_params_to_engine();
         self.record_resume_progress();
     }
 
@@ -1528,6 +2004,8 @@ impl AppState {
         self.rate = (rate * 20.0).round() / 20.0;
         self.rate = self.rate.clamp(0.25, 4.0);
         self.engine.send(EngineCommand::SetRate(self.rate));
+        let r = self.rate;
+        self.update_current_media_prefs(|p| p.rate = Some(r));
         self.show_osd(format!("Speed {:.2}×", self.rate), shortcut);
     }
 
@@ -1535,11 +2013,19 @@ impl AppState {
         self.sub_delay_ms = ms.clamp(-10_000, 10_000);
         self.engine
             .send(EngineCommand::SetSubDelayMs(self.sub_delay_ms));
+        let d = self.sub_delay_ms;
+        self.update_current_media_prefs(|p| p.sub_delay_ms = d);
         self.show_osd(format!("Subtitle Delay {} ms", self.sub_delay_ms), shortcut);
     }
 
     pub fn set_sub_scale(&mut self, scale: f32) {
         self.sub_scale = scale.clamp(0.4, 3.0);
+        self.settings.subtitle_scale = self.sub_scale;
+        self.settings.subtitle_font_size = format_subtitle_size_label(self.sub_scale);
+        self.global_subtitle_defaults.scale = self.sub_scale;
+        self.persist_settings();
+        let sc = self.sub_scale;
+        self.update_current_media_prefs(|p| p.sub_scale = Some(sc));
         self.engine.send(EngineCommand::SetSubScale(self.sub_scale));
         self.show_osd(
             format!("Subtitle Size {}%", (self.sub_scale * 100.0).round() as i32),
@@ -1563,7 +2049,10 @@ impl AppState {
 
     pub fn set_subtitle_color(&mut self, color: &str) {
         self.settings.subtitle_color = color.to_string();
+        self.global_subtitle_defaults.color = color.to_string();
         self.persist_settings();
+        let c = color.to_string();
+        self.update_current_media_prefs(|p| p.sub_color = Some(c));
         self.sync_subtitle_style();
         self.show_osd(format!("Subtitle Color: {color}"), None);
     }
@@ -1571,21 +2060,39 @@ impl AppState {
     pub fn set_subtitle_outline_thickness(&mut self, thickness: &str) {
         self.settings.subtitle_outline_thickness = thickness.to_string();
         self.settings.subtitle_outline = thickness != "None";
+        self.global_subtitle_defaults.outline_thickness = thickness.to_string();
+        self.global_subtitle_defaults.outline = self.settings.subtitle_outline;
         self.persist_settings();
+        let th = thickness.to_string();
+        self.update_current_media_prefs(|p| p.sub_outline_thickness = Some(th));
         self.sync_subtitle_style();
         self.show_osd(format!("Subtitle Outline: {thickness}"), None);
     }
 
     pub fn set_subtitle_bg_opacity(&mut self, opacity_pct: i32) {
-        self.settings.subtitle_bg_opacity = opacity_pct.clamp(0, 100);
+        let op = opacity_pct.clamp(0, 100);
+        self.settings.subtitle_bg_opacity = op;
+        self.global_subtitle_defaults.bg_opacity = op;
         self.persist_settings();
+        self.update_current_media_prefs(|p| p.sub_bg_opacity = Some(op));
         self.sync_subtitle_style();
         self.show_osd(format!("Subtitle Background: {}%", self.settings.subtitle_bg_opacity), None);
     }
 
     pub fn set_subtitle_bold(&mut self, bold: bool) {
+        let changed = self.settings.subtitle_bold != bold;
         self.settings.subtitle_bold = bold;
+        self.global_subtitle_defaults.bold = bold;
         self.persist_settings();
+        self.update_current_media_prefs(|p| p.sub_bold = Some(bold));
+        // If changing bold while playing triggers a seamless media reopen in libVLC,
+        // re-arm pending_restore so audio/subtitle tracks, delays & scale are preserved!
+        if changed {
+            if let Some(path) = self.current_path.clone() {
+                let prefs = self.lookup_media_prefs(&path);
+                self.arm_pending_restore(&path, prefs.as_ref());
+            }
+        }
         self.sync_subtitle_style();
         self.show_osd(
             if bold { "Subtitle Bold: On" } else { "Subtitle Bold: Off" },
@@ -1595,12 +2102,25 @@ impl AppState {
 
     pub fn select_audio_track(&mut self, track_id: Option<String>) {
         let mut chosen = "Off".to_string();
-        for at in &mut self.audio_tracks {
+        let mut chosen_name: Option<String> = None;
+        let mut chosen_idx: Option<usize> = None;
+        for (i, at) in self.audio_tracks.iter_mut().enumerate() {
             at.selected = track_id.as_deref() == Some(at.id.as_str());
             if at.selected {
                 chosen = at.name.clone();
+                chosen_name = Some(at.name.clone());
+                chosen_idx = Some(i);
             }
         }
+        if let Some(pending) = &mut self.pending_restore {
+            pending.audio_applied = true;
+        }
+        let saved_id = track_id.clone();
+        self.update_current_media_prefs(|p| {
+            p.audio_track_id = saved_id;
+            p.audio_track_name = chosen_name;
+            p.audio_track_index = chosen_idx;
+        });
         self.engine.send(EngineCommand::SelectTrack {
             kind: TrackKind::Audio,
             track_id,
@@ -1610,12 +2130,30 @@ impl AppState {
 
     pub fn select_subtitle_track(&mut self, track_id: Option<String>) {
         let mut chosen = "Off".to_string();
-        for st in &mut self.subtitle_tracks {
+        let mut chosen_name: Option<String> = None;
+        let mut chosen_idx: Option<usize> = None;
+        for (i, st) in self.subtitle_tracks.iter_mut().enumerate() {
             st.selected = track_id.as_deref() == Some(st.id.as_str());
             if st.selected {
                 chosen = st.name.clone();
+                chosen_name = Some(st.name.clone());
+                chosen_idx = Some(i);
             }
         }
+        let disabled = track_id.is_none();
+        if let Some(pending) = &mut self.pending_restore {
+            pending.subtitle_pref_set = true;
+            pending.subtitle_disabled = disabled;
+            pending.subtitle_applied = true;
+        }
+        let saved_id = track_id.clone();
+        self.update_current_media_prefs(|p| {
+            p.subtitle_pref_set = true;
+            p.subtitle_disabled = disabled;
+            p.subtitle_track_id = saved_id;
+            p.subtitle_track_name = chosen_name;
+            p.subtitle_track_index = chosen_idx;
+        });
         self.engine.send(EngineCommand::SelectTrack {
             kind: TrackKind::Subtitle,
             track_id,
@@ -1654,6 +2192,8 @@ impl AppState {
         self.audio_delay_ms = ms.clamp(-5_000, 5_000);
         self.engine
             .send(EngineCommand::SetAudioDelayMs(self.audio_delay_ms));
+        let d = self.audio_delay_ms;
+        self.update_current_media_prefs(|p| p.audio_delay_ms = d);
         self.show_osd(format!("Audio Delay {} ms", self.audio_delay_ms), shortcut);
     }
 
@@ -1680,6 +2220,54 @@ impl AppState {
             .send(EngineCommand::SetVideoAdjust(self.video_adjust.clone()));
     }
 
+    pub fn save_video_adjust(&mut self) {
+        self.sync_video_adjust();
+        let adj = self.video_adjust.clone();
+        self.update_current_media_prefs(|p| p.video_adjust = Some(adj));
+    }
+
+    pub fn set_video_fit(&mut self, mode: VideoFitMode) {
+        self.video_fit = mode;
+        let scale = if mode == VideoFitMode::Original {
+            1.0
+        } else {
+            0.0
+        };
+        self.engine.send(EngineCommand::SetVideoScale(scale));
+        self.update_current_media_prefs(|p| p.video_fit = Some(mode.as_str().into()));
+    }
+
+    pub fn set_video_flip(&mut self, mode: VideoFlip) {
+        self.video_flip = mode;
+        self.update_current_media_prefs(|p| p.video_flip = Some(mode.as_str().into()));
+    }
+
+    pub fn set_video_rotate_deg(&mut self, deg: i32) {
+        self.video_rotate_deg = deg;
+        self.update_current_media_prefs(|p| p.video_rotate_deg = Some(deg));
+    }
+
+    pub fn reset_video_transforms(&mut self) {
+        self.video_flip = VideoFlip::None;
+        self.video_rotate_deg = 0;
+        self.video_fit = VideoFitMode::Fit;
+        self.aspect_ratio = "Default".into();
+        self.crop_ratio = "Default".into();
+        self.video_adjust = VideoAdjust::neutral();
+        self.engine.send(EngineCommand::SetVideoScale(0.0));
+        self.engine.send(EngineCommand::SetAspectRatio(None));
+        self.engine.send(EngineCommand::SetCropRatio(0, 0));
+        self.sync_video_adjust();
+        self.update_current_media_prefs(|p| {
+            p.video_flip = None;
+            p.video_rotate_deg = None;
+            p.video_fit = None;
+            p.aspect_ratio = None;
+            p.crop_ratio = None;
+            p.video_adjust = None;
+        });
+    }
+
     pub fn set_aspect_ratio(&mut self, label: &str) {
         self.aspect_ratio = label.to_string();
         let arg = match label {
@@ -1687,6 +2275,10 @@ impl AppState {
             other => Some(other.to_string()),
         };
         self.engine.send(EngineCommand::SetAspectRatio(arg));
+        let lbl = label.to_string();
+        self.update_current_media_prefs(|p| {
+            p.aspect_ratio = if lbl == "Default" { None } else { Some(lbl) };
+        });
     }
 
     pub fn set_crop_ratio(&mut self, label: &str) {
@@ -1699,6 +2291,10 @@ impl AppState {
             _ => (0, 0),
         };
         self.engine.send(EngineCommand::SetCropRatio(n, d));
+        let lbl = label.to_string();
+        self.update_current_media_prefs(|p| {
+            p.crop_ratio = if lbl == "Default" { None } else { Some(lbl) };
+        });
     }
 
     pub fn set_theme_mode(&mut self, mode: ThemeMode, tx: &mut Tx) {

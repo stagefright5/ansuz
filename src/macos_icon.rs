@@ -27,7 +27,7 @@ pub fn preview_pixels(dark: bool) -> Pixels {
 }
 
 /// Dynamically sets the running macOS Dock & App Switcher icon to match the selected Dark or Light
-/// Magic Rune × VLC icon variant. Safe no-op on non-macOS targets or headless/test runs.
+/// Ansuz (ᚨ) icon variant. Safe no-op on non-macOS targets or headless/test runs.
 #[cfg(target_os = "macos")]
 pub fn apply_dock_icon(dark: bool, headless: bool) {
     if headless {

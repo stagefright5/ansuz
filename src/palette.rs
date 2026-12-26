@@ -200,7 +200,7 @@ impl PaletteNodeId {
             Self::PlaybackPauseMinimize => "Pause When Minimized",
 
             Self::ThemeMode => "Theme Mode",
-            Self::AppIcon => "App Icon (Magic Rune)",
+            Self::AppIcon => "App Icon (Ansuz ᚨ)",
             Self::AccentColor => "Accent Color",
             Self::AutoHideControls => "Auto-Hide Player Controls",
             Self::AutoHideDelay => "Auto-Hide Delay",
@@ -479,6 +479,7 @@ pub enum PaletteAction {
     SetAutoScanFolders(bool),
     SetHideWatched(bool),
     ResetAllPreferences,
+    ResetCurrentVideoPrefs,
 
     // Navigation & files
     OpenMediaFile,
@@ -903,7 +904,7 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
                 "Allow software boost past 100% up to 200%",
                 Some(on_off(s.settings.allow_volume_boost_200)),
                 None,
-                "audio volume boost 200 cone",
+                "audio volume boost 200 meter",
             ),
             PaletteEntry::drill(
                 PaletteNodeId::AudioTimeStretch,
@@ -1071,6 +1072,14 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
                 PaletteAction::AcceptResumePrompt,
             )
             .with_keywords("resume continue saved timestamp banner"),
+            PaletteEntry::action(
+                "act-reset-video-prefs",
+                "Reset Saved Settings for Current Video",
+                "Playback",
+                "Clear remembered tracks, subtitle appearance, sync delays & transforms for this video",
+                PaletteAction::ResetCurrentVideoPrefs,
+            )
+            .with_keywords("reset clear saved video preferences tracks subtitle appearance forget"),
             PaletteEntry::action(
                 "act-resume-dismiss",
                 "Dismiss Resume Banner / Start Over",
@@ -1335,7 +1344,7 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
                 "Switch live macOS Dock icon between Auto, Dark, and Light",
                 Some(icon_label(s.settings.app_icon_style).into()),
                 None,
-                "appearance app icon magic rune dock dark light auto",
+                "appearance app icon ansuz rune dock dark light auto",
             ),
             PaletteEntry::drill(
                 PaletteNodeId::AccentColor,
@@ -1529,7 +1538,7 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
             PaletteEntry::drill(
                 PaletteNodeId::RealtimePriority,
                 "Performance",
-                "Give VLC decoder threads real-time priority",
+                "Prioritize media decoder threads during heavy system load",
                 Some(on_off(s.settings.realtime_priority)),
                 None,
                 "performance realtime priority",
@@ -2800,15 +2809,15 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
 
         Some(PaletteNodeId::AppIcon) => [
             (AppIconStyle::Auto, "Auto", "Match active Dark / Light UI theme"),
-            (AppIconStyle::Dark, "Dark", "Obsidian Dark Magic Rune icon"),
-            (AppIconStyle::Light, "Light", "Alabaster Light Magic Rune icon"),
+            (AppIconStyle::Dark, "Dark", "Obsidian Dark Ansuz (ᚨ) icon"),
+            (AppIconStyle::Light, "Light", "Alabaster Light Ansuz (ᚨ) icon"),
         ]
         .into_iter()
         .map(|(st, lbl, desc)| {
             PaletteEntry::action(
                 format!("icon-{lbl}"),
                 lbl,
-                "Appearance › App Icon (Magic Rune)",
+                "Appearance › App Icon (Ansuz ᚨ)",
                 desc,
                 PaletteAction::SetAppIconStyle(st, lbl),
             )
@@ -3033,7 +3042,7 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
             "rt-prio",
             "Performance › Real-Time Priority",
             s.settings.realtime_priority,
-            "Prioritize VLC decoder threads",
+            "Prioritize media decoder threads",
             "Use normal OS thread priority",
             PaletteAction::SetRealtimePriority(true),
             PaletteAction::SetRealtimePriority(false),
@@ -3621,7 +3630,7 @@ fn root_entries(s: &AppState) -> Vec<PaletteEntry> {
         PaletteEntry::drill(
             PaletteNodeId::Appearance,
             "Domain",
-            "Theme, Magic Rune app icon, accent color, auto-hide chrome, fullscreen",
+            "Theme, Ansuz (ᚨ) app icon, accent color, auto-hide chrome, fullscreen",
             Some(theme_label(s.settings.theme_mode).into()),
             Some(subtitle_color_rgb(&s.settings.accent_hex)),
             "appearance interface general theme dark light icon accent color chrome",
@@ -4002,7 +4011,7 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
         // Video
         PaletteAction::SelectVideoTrack(id) => s.select_video_track(id),
         PaletteAction::SetVideoFit(mode) => {
-            s.video_fit = mode;
+            s.set_video_fit(mode);
             s.show_osd(format!("Video Fit: {}", mode.label()), None);
         }
         PaletteAction::SetAspectRatio(ar) => {
@@ -4014,16 +4023,16 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
             s.show_osd(format!("Crop Ratio: {cr}"), None);
         }
         PaletteAction::SetVideoRotate(deg) => {
-            s.video_rotate_deg = deg;
+            s.set_video_rotate_deg(deg);
             s.show_osd(format!("Video Rotation: {deg}°"), None);
         }
         PaletteAction::SetVideoFlip(flip) => {
-            s.video_flip = flip;
+            s.set_video_flip(flip);
             s.show_osd(format!("Video Flip: {flip:?}"), None);
         }
         PaletteAction::ToggleVideoAdjust => {
             s.video_adjust.enabled = !s.video_adjust.enabled;
-            s.sync_video_adjust();
+            s.save_video_adjust();
             s.show_osd(
                 format!("Color Adjustments: {}", on_off(s.video_adjust.enabled)),
                 None,
@@ -4031,31 +4040,31 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
         }
         PaletteAction::ResetVideoAdjust => {
             s.video_adjust = crate::vlc::VideoAdjust::neutral();
-            s.sync_video_adjust();
+            s.save_video_adjust();
             s.show_osd("Color Adjustments Reset", None);
         }
         PaletteAction::SetVideoBrightness(v) => {
             s.video_adjust.enabled = true;
             s.video_adjust.brightness = v;
-            s.sync_video_adjust();
+            s.save_video_adjust();
             s.show_osd(format!("Brightness: {v:.2}"), None);
         }
         PaletteAction::SetVideoContrast(v) => {
             s.video_adjust.enabled = true;
             s.video_adjust.contrast = v;
-            s.sync_video_adjust();
+            s.save_video_adjust();
             s.show_osd(format!("Contrast: {v:.2}"), None);
         }
         PaletteAction::SetVideoSaturation(v) => {
             s.video_adjust.enabled = true;
             s.video_adjust.saturation = v;
-            s.sync_video_adjust();
+            s.save_video_adjust();
             s.show_osd(format!("Saturation: {v:.2}"), None);
         }
         PaletteAction::SetVideoGamma(v) => {
             s.video_adjust.enabled = true;
             s.video_adjust.gamma = v;
-            s.sync_video_adjust();
+            s.save_video_adjust();
             s.show_osd(format!("Gamma: {v:.2}"), None);
         }
         PaletteAction::SetHardwareDecoding(val) => {
@@ -4211,8 +4220,12 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
         }
         PaletteAction::ResetAllPreferences => {
             s.settings = Default::default();
+            s.global_subtitle_defaults =
+                crate::persistence::SubtitleAppearance::from_settings(&s.settings);
+            s.sub_scale = s.settings.subtitle_scale;
             s.set_theme_mode(ThemeMode::Dark, tx);
             s.sync_subtitle_style();
+            s.engine.send(EngineCommand::SetSubScale(s.sub_scale));
             s.persist_settings();
             s.show_osd("All Preferences Reset to Defaults", None);
         }
@@ -4373,19 +4386,14 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
         PaletteAction::SetVideoHue(deg) => {
             s.video_adjust.enabled = true;
             s.video_adjust.hue = deg.clamp(-180.0, 180.0);
-            s.sync_video_adjust();
+            s.save_video_adjust();
             s.show_osd(format!("Video Hue: {:+.0}°", s.video_adjust.hue), None);
         }
         PaletteAction::ResetAllVideoTransforms => {
-            s.video_fit = VideoFitMode::Fit;
-            s.video_rotate_deg = 0;
-            s.video_flip = VideoFlip::None;
-            s.set_aspect_ratio("Default");
-            s.set_crop_ratio("Default");
-            s.video_adjust = crate::vlc::VideoAdjust::neutral();
-            s.sync_video_adjust();
+            s.reset_video_transforms();
             s.show_osd("All Video Transforms & Filters Reset", None);
         }
+        PaletteAction::ResetCurrentVideoPrefs => s.reset_current_media_prefs(),
 
         // Library, folders, and playlists
         PaletteAction::PlayLibraryItem(item) => s.play_library_item(&item),

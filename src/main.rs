@@ -213,6 +213,10 @@ fn main() {
         .on_key_capture(shortcuts::handle_key_capture)
         .on_open_files(|s, files, _| {
             s.open_paths(files);
+        })
+        .on_quit_cleanup(std::time::Duration::from_secs(2), |s, cleanup, _| {
+            s.flush_on_quit();
+            cleanup.finish();
         });
 
     let app = shortcuts::native_menu_items()
@@ -878,5 +882,294 @@ mod tests {
         assert!(saw_ready, "libVLC did not emit Ready event");
         assert!(saw_playing, "libVLC did not enter Playing state");
         assert!(saw_dims, "libVLC did not deliver vmem video dimensions");
+    }
+
+    #[test]
+    fn per_video_prefs_preserved_on_reopen_replay_and_restart() {
+        use std::time::{Duration, Instant};
+
+        fn pump_engine(s: &mut AppState, timeout_ms: u64) {
+            let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+            while Instant::now() < deadline {
+                s.poll_engine();
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            s.poll_engine();
+        }
+
+        let mut rt = headless_rt();
+        let vid_a = PathBuf::from("/demo/Movies/Dune_Part_Two_4K_HDR.mkv");
+        let vid_b = PathBuf::from("/demo/S01/The_Wand_S01E06.mp4");
+
+        // 1. Open Video A and customize Audio track, Sub track, Sub appearance, delays, speed
+        rt.state.open_paths(std::slice::from_ref(&vid_a));
+        pump_engine(&mut rt.state, 120);
+
+        // Save an in-progress resume timestamp (>10s) to also ensure reopen doesn't clobber it
+        rt.state.time_ms = 3_120_000;
+        rt.state.duration_ms = 9_970_000;
+        rt.state.record_resume_progress();
+
+        rt.state.select_audio_track(Some("a1".into()));
+        rt.state.select_subtitle_track(Some("s1".into()));
+        rt.state.set_subtitle_color("Silver");
+        rt.state.set_sub_scale(1.35);
+        rt.state.set_subtitle_outline_thickness("Thick");
+        rt.state.set_subtitle_bg_opacity(50);
+        rt.state.set_subtitle_bold(true);
+        rt.state.set_sub_delay_ms(250, None);
+        rt.state.set_audio_delay_ms(-100, None);
+        rt.state.set_rate(1.25, None);
+        pump_engine(&mut rt.state, 100);
+
+        // Verify persisted JSON round-trips cleanly (simulating quit + relaunch!)
+        let settings_json = serde_json::to_string(&rt.state.settings).unwrap();
+        let store_json = serde_json::to_string(&rt.state.store).unwrap();
+        let reloaded_settings: AppSettings = serde_json::from_str(&settings_json).unwrap();
+        let reloaded_store: crate::persistence::PersistedLibrary =
+            serde_json::from_str(&store_json).unwrap();
+
+        // 2. Switch to Video B (brand new, no saved prefs) — Video A's delays must NOT leak!
+        rt.state.open_paths(std::slice::from_ref(&vid_b));
+        pump_engine(&mut rt.state, 120);
+        assert_eq!(rt.state.sub_delay_ms, 0);
+        assert_eq!(rt.state.audio_delay_ms, 0);
+        // Video B inherits the user's updated global subtitle appearance
+        assert_eq!(rt.state.settings.subtitle_color, "Silver");
+        assert!((rt.state.sub_scale - 1.35).abs() < 0.02);
+
+        // Now customize Video B to Yellow + 100% so Video A and Video B diverge
+        rt.state.set_subtitle_color("Yellow");
+        rt.state.set_sub_scale(1.0);
+
+        // 3. Reopen Video A in the SAME session — Video A's exact tracks & Silver 135% must restore!
+        rt.state.open_paths(std::slice::from_ref(&vid_a));
+        pump_engine(&mut rt.state, 150);
+        assert!(
+            rt.state.audio_tracks.iter().any(|t| t.id == "a1" && t.selected),
+            "Video A audio track a1 should be restored on reopen"
+        );
+        assert!(
+            rt.state.subtitle_tracks.iter().any(|t| t.id == "s1" && t.selected),
+            "Video A subtitle track s1 should be restored on reopen"
+        );
+        assert_eq!(rt.state.settings.subtitle_color, "Silver");
+        assert!((rt.state.sub_scale - 1.35).abs() < 0.02);
+        assert_eq!(rt.state.settings.subtitle_outline_thickness, "Thick");
+        assert_eq!(rt.state.settings.subtitle_bg_opacity, 50);
+        assert!(rt.state.settings.subtitle_bold);
+        assert_eq!(rt.state.sub_delay_ms, 250);
+        assert_eq!(rt.state.audio_delay_ms, -100);
+        assert!((rt.state.rate - 1.25).abs() < 0.02);
+        // Resume timestamp must NOT have been clobbered to 0 on reopen!
+        assert_eq!(
+            rt.state
+                .store
+                .resume_map
+                .get(vid_a.to_str().unwrap())
+                .map(|r| r.position_ms),
+            Some(3_120_000)
+        );
+
+        // 4. Simulate full Quit & Relaunch into a brand-new AppState with reloaded JSON stores
+        let mut restarted = AppState::new(true, None, None);
+        restarted.settings = reloaded_settings;
+        restarted.global_subtitle_defaults =
+            crate::persistence::SubtitleAppearance::from_settings(&restarted.settings);
+        restarted.sub_scale = restarted.settings.subtitle_scale;
+        restarted.store = reloaded_store;
+
+        restarted.open_paths(std::slice::from_ref(&vid_a));
+        pump_engine(&mut restarted, 150);
+        assert!(
+            restarted.audio_tracks.iter().any(|t| t.id == "a1" && t.selected),
+            "Audio track a1 must be restored after quit & reopen"
+        );
+        assert!(
+            restarted.subtitle_tracks.iter().any(|t| t.id == "s1" && t.selected),
+            "Subtitle track s1 must be restored after quit & reopen"
+        );
+        assert_eq!(restarted.settings.subtitle_color, "Silver");
+        assert!((restarted.sub_scale - 1.35).abs() < 0.02);
+        assert_eq!(restarted.settings.subtitle_outline_thickness, "Thick");
+        assert_eq!(restarted.settings.subtitle_bg_opacity, 50);
+        assert!(restarted.settings.subtitle_bold);
+        assert_eq!(restarted.sub_delay_ms, 250);
+        assert_eq!(restarted.audio_delay_ms, -100);
+
+        // 5. Explicit Subtitle OFF must survive stop + replay!
+        restarted.select_subtitle_track(None);
+        pump_engine(&mut restarted, 100);
+        assert!(!restarted.subtitle_tracks.iter().any(|t| t.selected));
+
+        restarted.stop_playback();
+        restarted.toggle_play_pause(); // replays from queue
+        pump_engine(&mut restarted, 150);
+        assert!(
+            restarted.audio_tracks.iter().any(|t| t.id == "a1" && t.selected),
+            "Audio track a1 must be preserved on replay"
+        );
+        assert!(
+            !restarted.subtitle_tracks.iter().any(|t| t.selected),
+            "Explicit Subtitle Off must stay Off on replay"
+        );
+
+        // 6. Command Palette "Reset Saved Settings for Current Video" clears media_prefs cleanly
+        rt.state.command_palette.open = true;
+        rt.state.command_palette.path.clear();
+        rt.state.command_palette.query = rune::TextEdit::new("reset saved settings for current video");
+        rt.state.command_palette.selected = 0;
+        rt.invalidate();
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert!(
+            rt.state.lookup_media_prefs(vid_a.to_str().unwrap()).is_none(),
+            "Reset Saved Settings command should clear current video media_prefs"
+        );
+    }
+
+    #[test]
+    fn real_libvlc_restores_tracks_and_keeps_them_on_live_subtitle_color_change() {
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        let tmp_dir = std::env::temp_dir().join("ansuz_multitrack_test");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let mkv = tmp_dir.join("multi.mkv");
+        let srt1 = tmp_dir.join("en.srt");
+        let srt2 = tmp_dir.join("es.srt");
+        std::fs::write(&srt1, "1\n00:00:00,000 --> 00:00:04,000\nEnglish line\n").unwrap();
+        std::fs::write(&srt2, "1\n00:00:00,000 --> 00:00:04,000\nLinea en espanol\n").unwrap();
+
+        let status = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x180:d=4",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=4",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=660:duration=4",
+                "-i",
+                srt1.to_str().unwrap(),
+                "-i",
+                srt2.to_str().unwrap(),
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "2:a",
+                "-map",
+                "3:s",
+                "-map",
+                "4:s",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-c:s",
+                "srt",
+                "-metadata:s:a:0",
+                "language=eng",
+                "-metadata:s:a:1",
+                "language=jpn",
+                "-metadata:s:s:0",
+                "language=eng",
+                "-metadata:s:s:1",
+                "language=spa",
+                mkv.to_str().unwrap(),
+            ])
+            .status()
+            .expect("ffmpeg available");
+        assert!(status.success(), "ffmpeg failed to create multi-track mkv");
+
+        // Run AppState backed by the REAL bundled libVLC 4.0 engine!
+        let mut state = AppState::new(true, None, None);
+        state.engine = vlc::engine::spawn_libvlc_engine("avsamplebuffer", None, None)
+            .expect("spawn real libVLC 4 engine");
+        state.muted = true;
+        state.engine.send(vlc::EngineCommand::SetMute(true));
+
+        let wait_until = |st: &mut AppState, pred: &dyn Fn(&AppState) -> bool| -> bool {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                st.poll_engine();
+                if pred(st) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            false
+        };
+
+        // 1. Open multi-track MKV, wait for >=2 audio tracks & >=2 subtitle tracks
+        state.open_paths(std::slice::from_ref(&mkv));
+        assert!(
+            wait_until(&mut state, &|s| s.audio_tracks.len() >= 2 && s.subtitle_tracks.len() >= 2),
+            "expected >=2 audio & >=2 subtitle tracks from real libVLC"
+        );
+
+        let target_audio = state.audio_tracks[1].id.clone();
+        let target_sub = state.subtitle_tracks[1].id.clone();
+
+        // 2. Select Audio Track #2 and Subtitle Track #2, then change Subtitle Color live!
+        state.select_audio_track(Some(target_audio.clone()));
+        state.select_subtitle_track(Some(target_sub.clone()));
+        assert!(
+            wait_until(&mut state, &|s| {
+                s.audio_tracks.iter().any(|t| t.id == target_audio && t.selected)
+                    && s.subtitle_tracks.iter().any(|t| t.id == target_sub && t.selected)
+            }),
+            "real libVLC should select target audio & subtitle tracks"
+        );
+
+        // Changing subtitle color live MUST NOT reset the selected tracks!
+        state.set_subtitle_color("Silver");
+        std::thread::sleep(Duration::from_millis(300));
+        state.poll_engine();
+        assert!(
+            state.audio_tracks.iter().any(|t| t.id == target_audio && t.selected),
+            "Live subtitle color change must NOT reset audio track (status={:?}, target={}, tracks={:?})",
+            state.status,
+            target_audio,
+            state.audio_tracks
+        );
+        assert!(
+            state.subtitle_tracks.iter().any(|t| t.id == target_sub && t.selected),
+            "Live subtitle color change must NOT reset subtitle track"
+        );
+
+        // 3. Reopen the SAME file from scratch — real libVLC must auto-restore Track #2 & Track #2!
+        state.stop_playback();
+        std::thread::sleep(Duration::from_millis(150));
+        state.poll_engine();
+        state.open_paths(std::slice::from_ref(&mkv));
+        assert!(
+            wait_until(&mut state, &|s| {
+                s.audio_tracks.iter().any(|t| t.id == target_audio && t.selected)
+                    && s.subtitle_tracks.iter().any(|t| t.id == target_sub && t.selected)
+            }),
+            "Reopening multi-track MKV on real libVLC must restore saved audio & subtitle tracks"
+        );
+        assert_eq!(state.settings.subtitle_color, "Silver");
+
+        state.engine.send(vlc::EngineCommand::Stop);
+        drop(state);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

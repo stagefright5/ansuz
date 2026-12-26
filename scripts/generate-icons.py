@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Dock-optimized flat 2D Dark & Light Ansuz (ᚨ) Runic VLC Cone × 'A' icons for macOS."""
+"""Generate pure flat 2D Dark & Light Ansuz (ᚨ) × Play-Prism macOS app icons."""
 
 import math
 import os
@@ -44,220 +44,141 @@ RIM_MASK = ImageChops.subtract(MASK_1024, MASK_1024.filter(ImageFilter.MinFilter
 SHADOW_ALPHA = MASK_1024.filter(ImageFilter.GaussianBlur(22))
 
 
-def line_intersect(p1, p2, p3, p4):
-    x1, y1 = p1
-    x2, y2 = p2
-    x3, y3 = p3
-    x4, y4 = p4
-    den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
-    if abs(den) < 1e-6:
-        return p1
-    t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / den
-    return (x1 + t * (x2 - x1), y1 + t * (y2 - y1))
+def gradient_mask_fill(S: int, mask: Image.Image, y0: float, y1: float, top_rgb, bot_rgb) -> Image.Image:
+    layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer, "RGBA")
+    for y in range(max(0, int(y0) - 24), min(S, int(y1) + 24)):
+        t = max(0.0, min(1.0, (y - y0) / max(1.0, y1 - y0)))
+        col = tuple(int(top_rgb[i] + (bot_rgb[i] - top_rgb[i]) * t) for i in range(3)) + (255,)
+        d.line([(0, y), (S, y)], fill=col)
+    layer.putalpha(mask)
+    return layer
 
 
-def lerp(a, b, t: float):
-    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
-
-
-def draw_blade(draw: ImageDraw.ImageDraw, p0, p1, w_mid: float, col, tip0=0.18, tip1=0.18, steps=28):
-    """Calligraphic carved runic blade stroke swelling boldly in the middle and tapering to razor tips."""
+def draw_chiseled_bar(draw: ImageDraw.ImageDraw, p0, p1, w: float, col, bevel0=True, bevel1=True):
+    """Carved Elder Futhark rune stroke with crisp chiseled terminals."""
     x0, y0 = p0
     x1, y1 = p1
     dx, dy = x1 - x0, y1 - y0
     L = math.hypot(dx, dy)
     if L < 1e-6:
         return
-    nx, ny = -dy / L, dx / L
-    left_pts, right_pts = [], []
-    for i in range(steps + 1):
-        t = i / steps
-        x = x0 + dx * t
-        y = y0 + dy * t
-        if t < tip0:
-            wf = math.sin((t / max(tip0, 1e-4)) * (math.pi / 2.0)) ** 0.85
-        elif t > 1.0 - tip1:
-            wf = math.sin(((1.0 - t) / max(tip1, 1e-4)) * (math.pi / 2.0)) ** 0.85
-        else:
-            wf = 1.0
-        hw = (w_mid * 0.5) * wf
-        left_pts.append((x + nx * hw, y + ny * hw))
-        right_pts.append((x - nx * hw, y - ny * hw))
-    draw.polygon(left_pts + list(reversed(right_pts)), fill=col)
+    ux, uy = dx / L, dy / L
+    nx, ny = -uy * (w * 0.5), ux * (w * 0.5)
+    pts = []
+    if bevel0:
+        pts.append((x0 - ux * (w * 0.28), y0 - uy * (w * 0.28)))
+    pts.append((x0 + nx, y0 + ny))
+    pts.append((x1 + nx, y1 + ny))
+    if bevel1:
+        pts.append((x1 + ux * (w * 0.28), y1 + uy * (w * 0.28)))
+    pts.append((x1 - nx, y1 - ny))
+    pts.append((x0 - nx, y0 - ny))
+    draw.polygon(pts, fill=col)
 
 
-def draw_curved_blade(draw: ImageDraw.ImageDraw, p0, pc, p1, w_mid: float, col, tip0=0.26, tip1=0.14, steps=36):
-    """Quadratic Bezier tapered runic blade stroke for the sweeping upper-left Ansuz slash."""
-    left_pts, right_pts = [], []
-    for i in range(steps + 1):
-        t = i / steps
-        mt = 1.0 - t
-        x = mt * mt * p0[0] + 2 * mt * t * pc[0] + t * t * p1[0]
-        y = mt * mt * p0[1] + 2 * mt * t * pc[1] + t * t * p1[1]
-        tx = 2 * mt * (pc[0] - p0[0]) + 2 * t * (p1[0] - pc[0])
-        ty = 2 * mt * (pc[1] - p0[1]) + 2 * t * (p1[1] - pc[1])
-        L = math.hypot(tx, ty)
-        if L < 1e-6:
-            continue
-        nx, ny = -ty / L, tx / L
-        if t < tip0:
-            wf = math.sin((t / max(tip0, 1e-4)) * (math.pi / 2.0)) ** 0.85
-        elif t > 1.0 - tip1:
-            wf = math.sin(((1.0 - t) / max(tip1, 1e-4)) * (math.pi / 2.0)) ** 0.85
-        else:
-            wf = 1.0
-        hw = (w_mid * 0.5) * wf
-        left_pts.append((x + nx * hw, y + ny * hw))
-        right_pts.append((x - nx * hw, y - ny * hw))
-    draw.polygon(left_pts + list(reversed(right_pts)), fill=col)
-
-
-def render_ansuz_runic_cone(variant: str) -> Image.Image:
+def render_ansuz_icon(variant: str) -> Image.Image:
     """
-    2048x2048 supersampled flat 2D Ansuz (ᚨ) icon:
-    Dynamic tilted VLC traffic cone with crisp white reflective stripe and angled base bar,
-    carved central 'A' prism counter, and three razor-tapered piercing calligraphic rune blades
-    framed inside a minimalist arcane ring.
+    2048x2048 supersampled pure Ansuz (ᚨ) macOS icon:
+    A razor-sharp chiseled Elder Futhark Ansuz (ᚨ) rune cradling a radiant Forge-Amber
+    Play prism (▶) whose upper slope is mathematically parallel to the twin Ansuz branches,
+    framed by a minimalist arcane circle with a subtle amber acoustic resonance arc.
     """
     S = 2048
     cx = cy = S / 2.0
 
-    # 1. Studio radial gradient tile
+    # 1. Studio Obsidian / Nordic Alabaster radial tile
     if variant == "dark":
-        c0, c1 = (34, 37, 46), (13, 14, 19)
+        c0, c1 = (30, 34, 44), (11, 12, 17)
     else:
-        c0, c1 = (244, 247, 252), (208, 215, 230)
+        c0, c1 = (250, 251, 254), (216, 222, 236)
     g = Image.new("RGBA", (256, 256))
     gp = g.load()
     for y in range(256):
         for x in range(256):
-            t = min(1.0, math.hypot((x - 128) / 144.0, (y - 116) / 144.0))
+            t = min(1.0, math.hypot((x - 128) / 144.0, (y - 112) / 144.0))
             t = t * t * (3 - 2 * t)
             gp[x, y] = tuple(int(c0[i] + (c1[i] - c0[i]) * t) for i in range(3)) + (255,)
     bg = g.resize((S, S), Image.Resampling.BICUBIC)
 
-    # Warm ambient arcane glow + subtle circular halo
-    aura_col = (255, 118, 0, 56) if variant == "dark" else (255, 122, 0, 22)
+    # Warm ambient glow behind the rune & play prism
+    aura_col = (255, 134, 18, 66) if variant == "dark" else (255, 126, 12, 24)
     aura = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(aura, "RGBA").ellipse([cx - 600, cy - 600, cx + 600, cy + 600], fill=aura_col)
-    bg = Image.alpha_composite(bg, aura.filter(ImageFilter.GaussianBlur(145)))
+    ImageDraw.Draw(aura, "RGBA").ellipse([cx - 580, cy - 580, cx + 580, cy + 580], fill=aura_col)
+    bg = Image.alpha_composite(bg, aura.filter(ImageFilter.GaussianBlur(150)))
 
-    d_bg = ImageDraw.Draw(bg, "RGBA")
-    ring_col = (100, 110, 136, 118) if variant == "dark" else (140, 150, 174, 150)
-    d_bg.ellipse([cx - 732, cy - 732, cx + 732, cy + 732], outline=ring_col, width=18)
+    # 2. Minimalist arcane halo circle + subtle acoustic soundwave arc on the right (Ansuz = voice & sound)
+    d = ImageDraw.Draw(bg, "RGBA")
+    rad = 742
+    ring_col = (102, 112, 138, 126) if variant == "dark" else (142, 152, 176, 155)
+    d.arc([cx - rad, cy - rad, cx + rad, cy + rad], start=30, end=330, fill=ring_col, width=20)
+    wave_col = (255, 150, 32, 215) if variant == "dark" else (236, 98, 0, 210)
+    d.arc([cx - rad, cy - rad, cx + rad, cy + rad], start=-24, end=24, fill=wave_col, width=24)
 
-    # 2. Exact tilted Runic Cone-A geometry
-    def pt(nx: float, ny: float):
-        return (170.0 + nx * 1708.0, 185.0 + ny * 1670.0)
+    # 3. Geometrically locked Elder Futhark ᚨ (Ansuz) + Parallel Play Prism (▶)
+    # Optically centered horizontally: stave at cx - 260, branch & play tips aligned at sx + 600 = cx + 340
+    sx = cx - 260.0
+    stave_w = 178.0
+    branch_w = 158.0
+    slope = math.tan(math.radians(31.5))  # 0.6128 — crisp authentic ᚨ branch angle!
+    branch_dx = 600.0
+    branch_dy = branch_dx * slope
 
-    apex = pt(0.39, 0.04)
-    leg_l_bot = pt(0.24, 0.78)
-    leg_r_bot = pt(0.69, 0.56)
-
-    # Subtle rounded cone crown (blends sharp runic peak with authentic VLC cone apex)
-    crown_l = lerp(apex, leg_l_bot, 0.045)
-    crown_r = lerp(apex, leg_r_bot, 0.045)
-    crown_pts = []
-    for i in range(17):
-        t = i / 16.0
-        mt = 1.0 - t
-        x = mt * mt * crown_l[0] + 2 * mt * t * apex[0] + t * t * crown_r[0]
-        y = mt * mt * crown_l[1] + 2 * mt * t * apex[1] + t * t * crown_r[1]
-        crown_pts.append((x, y))
-    cone_poly = crown_pts + [leg_r_bot, leg_l_bot]
-
-    # Tilted flat VLC cone base bar sweeping up-right
-    b_lt = pt(0.13, 0.83)
-    b_lb = pt(0.18, 0.94)
-    b_rt = pt(0.91, 0.45)
-    b_rb = pt(0.95, 0.55)
-    base_poly = [b_lt, b_rt, b_rb, b_lb]
-
-    # Three signature piercing calligraphic rune blades
-    slash_bl = pt(0.04, 0.86)
-    slash_tr = pt(0.58, 0.06)
-    up_l = pt(0.12, 0.21)
-    up_c = pt(0.35, 0.23)
-    up_r = pt(0.62, 0.34)
-    mid_l = pt(0.21, 0.45)
-    mid_r = b_rt
-
-    # Carved central 'A' counter prism between upper-left blade and horizontal crossbar
-    # (expanded slightly horizontally so antialiasing leaves zero stray hairline along cone slopes)
-    c_tl = line_intersect(apex, leg_l_bot, up_l, up_r)
-    c_tr = line_intersect(apex, leg_r_bot, up_l, up_r)
-    c_bl = line_intersect(apex, leg_l_bot, mid_l, mid_r)
-    c_br = line_intersect(apex, leg_r_bot, mid_l, mid_r)
-    band_quad = [
-        (c_tl[0] - 28.0, c_tl[1]),
-        (c_tr[0] + 28.0, c_tr[1]),
-        (c_br[0] + 28.0, c_br[1]),
-        (c_bl[0] - 28.0, c_bl[1]),
-    ]
-
-    cone_mask = Image.new("L", (S, S), 0)
-    md = ImageDraw.Draw(cone_mask)
-    md.polygon(cone_poly, fill=255)
-    md.polygon(band_quad, fill=0)
-
-    # Subtle lift drop-shadow behind the orange cone
-    sh = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    sh.paste((0, 0, 0, 96) if variant == "dark" else (24, 32, 52, 56), (0, 20), cone_mask)
-    bg = Image.alpha_composite(bg, sh.filter(ImageFilter.GaussianBlur(26)))
-
-    # Rich flat VLC orange gradient fill
-    cone_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    cld = ImageDraw.Draw(cone_layer, "RGBA")
-    o_top, o_bot = (255, 128, 0), (222, 74, 0)
-    for y in range(max(0, int(apex[1]) - 20), min(S, int(leg_l_bot[1]) + 20)):
-        t = max(0.0, min(1.0, (y - apex[1]) / max(1.0, leg_l_bot[1] - apex[1])))
-        col = tuple(int(o_top[i] + (o_bot[i] - o_top[i]) * t) for i in range(3)) + (255,)
-        cld.line([(0, y), (S, y)], fill=col)
-    cone_layer.putalpha(cone_mask)
-    bg = Image.alpha_composite(bg, cone_layer)
-
-    # Crisp white VLC reflective stripe running parallel to the angled cone base
-    stripe_mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(stripe_mask).polygon(
+    rune_mask = Image.new("L", (S, S), 0)
+    md = ImageDraw.Draw(rune_mask)
+    # Main vertical chiseled stave (sharp spear top & bottom)
+    md.polygon(
         [
-            lerp(leg_l_bot, apex, 0.14),
-            lerp(leg_r_bot, apex, 0.14),
-            lerp(leg_r_bot, apex, 0.28),
-            lerp(leg_l_bot, apex, 0.28),
+            (sx, 286.0),
+            (sx + stave_w * 0.5, 372.0),
+            (sx + stave_w * 0.5, 1676.0),
+            (sx, 1762.0),
+            (sx - stave_w * 0.5, 1676.0),
+            (sx - stave_w * 0.5, 372.0),
         ],
         fill=255,
     )
-    stripe_mask = ImageChops.multiply(stripe_mask, cone_mask)
-    stripe_layer = Image.new("RGBA", (S, S), (255, 255, 255, 252))
-    stripe_layer.putalpha(stripe_mask)
-    bg = Image.alpha_composite(bg, stripe_layer)
+    # Upper Ansuz branch (parallel slope 31.5°)
+    draw_chiseled_bar(md, (sx + 10.0, 418.0), (sx + branch_dx, 418.0 + branch_dy), branch_w, 255, bevel0=False, bevel1=True)
+    # Lower Ansuz branch (exact parallel slope 31.5°)
+    draw_chiseled_bar(md, (sx + 10.0, 845.0), (sx + branch_dx, 845.0 + branch_dy), branch_w, 255, bevel0=False, bevel1=True)
 
-    # 3. Tilted flat VLC cone base bar
-    d = ImageDraw.Draw(bg, "RGBA")
-    base_col = (60, 68, 84, 255) if variant == "dark" else (30, 35, 46, 255)
-    d.polygon(base_poly, fill=base_col)
-    rim_hl = (104, 114, 134, 255) if variant == "dark" else (238, 108, 0, 255)
-    draw_blade(d, b_lt, b_rt, 22, rim_hl, tip0=0.04, tip1=0.04)
+    # Radiant Forge-Amber Play Prism (▶) — top edge 100% parallel to the twin Ansuz branches,
+    # right tip aligned vertically with the branch tips, bottom vertex aligned with stave shoulder!
+    px0 = sx + 148.0
+    px1 = sx + branch_dx
+    pdx = px1 - px0
+    p_top_y = 1114.0
+    p_mid_y = p_top_y + pdx * slope
+    p_bot_y = p_mid_y + pdx * slope
+    play_mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(play_mask).polygon([(px0, p_top_y), (px1, p_mid_y), (px0, p_bot_y)], fill=255)
 
-    # 4. Razor-tapered piercing calligraphic rune blades (luminous ivory on Dark, crisp obsidian on Light)
-    def draw_blades(dr: ImageDraw.ImageDraw, w: float, col):
-        draw_blade(dr, slash_bl, slash_tr, w * 1.08, col, tip0=0.18, tip1=0.18)
-        draw_curved_blade(dr, up_l, up_c, up_r, w * 0.92, col, tip0=0.26, tip1=0.14)
-        draw_blade(dr, mid_l, mid_r, w * 0.98, col, tip0=0.06, tip1=0.14)
-
+    # 4. Crisp flat-studio shading & luminous amber bloom
     if variant == "dark":
-        gl = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-        draw_blades(ImageDraw.Draw(gl, "RGBA"), 118, (255, 178, 44, 155))
-        bg = Image.alpha_composite(bg, gl.filter(ImageFilter.GaussianBlur(28)))
-        draw_blades(ImageDraw.Draw(bg, "RGBA"), 76, (255, 252, 242, 255))
+        gl_p = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+        gl_p.paste((255, 148, 20, 165), (0, 0), play_mask)
+        bg = Image.alpha_composite(bg, gl_p.filter(ImageFilter.GaussianBlur(50)))
+        gl_r = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+        gl_r.paste((220, 230, 255, 42), (0, 0), rune_mask)
+        bg = Image.alpha_composite(bg, gl_r.filter(ImageFilter.GaussianBlur(30)))
+        rune_layer = gradient_mask_fill(S, rune_mask, 286.0, 1762.0, (255, 253, 246), (204, 212, 232))
+        play_layer = gradient_mask_fill(S, play_mask, p_top_y, p_bot_y, (255, 200, 68), (238, 92, 0))
     else:
-        draw_blades(ImageDraw.Draw(bg, "RGBA"), 76, (24, 29, 42, 255))
+        combined_mask = ImageChops.lighter(rune_mask, play_mask)
+        sh = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+        sh.paste((20, 26, 42, 56), (0, 22), combined_mask)
+        bg = Image.alpha_composite(bg, sh.filter(ImageFilter.GaussianBlur(26)))
+        rune_layer = gradient_mask_fill(S, rune_mask, 286.0, 1762.0, (38, 44, 58), (18, 22, 32))
+        play_layer = gradient_mask_fill(S, play_mask, p_top_y, p_bot_y, (255, 136, 0), (222, 74, 0))
 
+    bg = Image.alpha_composite(bg, rune_layer)
+    bg = Image.alpha_composite(bg, play_layer)
     return bg
 
 
 def build_macos_icon(variant: str) -> Image.Image:
-    art = render_ansuz_runic_cone(variant).resize((824, 824), Image.Resampling.LANCZOS)
+    art = render_ansuz_icon(variant).resize((824, 824), Image.Resampling.LANCZOS)
     art_canvas = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
     art_canvas.paste(art, (100, 100))
 
@@ -284,7 +205,7 @@ def build_macos_icon(variant: str) -> Image.Image:
 
     if PREVIEW_DIR and os.path.isdir(PREVIEW_DIR):
         out.resize((512, 512), Image.Resampling.LANCZOS).save(
-            os.path.join(PREVIEW_DIR, f"ansuz-runic-cone-{variant}-squircle.png"), "PNG", optimize=True
+            os.path.join(PREVIEW_DIR, f"ansuz-pure-{variant}-squircle.png"), "PNG", optimize=True
         )
 
     iconset = os.path.join(ASSETS, f"AppIcon-{variant}.iconset")
@@ -309,7 +230,7 @@ def build_macos_icon(variant: str) -> Image.Image:
     icns_path = os.path.join(ASSETS, f"AppIcon-{variant}.icns")
     subprocess.run(["iconutil", "-c", "icns", iconset, "-o", icns_path], check=True)
     shutil.rmtree(iconset)
-    print(f"Built Ansuz Runic Cone-A {variant}: {icns_path} ({os.path.getsize(icns_path)} bytes)")
+    print(f"Built pure Ansuz {variant}: {icns_path} ({os.path.getsize(icns_path)} bytes)")
     return out
 
 
@@ -328,8 +249,8 @@ def main():
         for x, sz in zip([386, 536, 624], (128, 64, 48)):
             dock.alpha_composite(light_out.resize((sz, sz), Image.Resampling.LANCZOS), (x, (150 - sz) // 2))
             dock.alpha_composite(dark_out.resize((sz, sz), Image.Resampling.LANCZOS), (x, 150 + (150 - sz) // 2))
-        dock.save(os.path.join(PREVIEW_DIR, "ansuz-runic-cone-dock-final.png"), "PNG")
-        print("Saved Ansuz Runic Cone-A Dock preview!")
+        dock.save(os.path.join(PREVIEW_DIR, "ansuz-pure-dock-final.png"), "PNG")
+        print("Saved pure Ansuz Dock preview!")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::theme::ThemeMode;
+use crate::vlc::VideoAdjust;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SubtitleAutoDetect {
@@ -193,6 +194,7 @@ pub struct AppSettings {
     pub subtitle_auto_detect: SubtitleAutoDetect,
     pub default_subtitle_lang: String,
     pub subtitle_font_size: String,
+    pub subtitle_scale: f32,
     pub subtitle_color: String,
     pub subtitle_outline: bool,
     pub subtitle_outline_thickness: String,
@@ -254,6 +256,7 @@ impl Default for AppSettings {
             subtitle_auto_detect: SubtitleAutoDetect::ContainsMovieName,
             default_subtitle_lang: "English".into(),
             subtitle_font_size: "Medium (100%)".into(),
+            subtitle_scale: 1.0,
             subtitle_color: "White".into(),
             subtitle_outline: true,
             subtitle_outline_thickness: "Normal".into(),
@@ -312,6 +315,97 @@ pub struct SavedStream {
     pub group: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitleAppearance {
+    pub scale: f32,
+    pub color: String,
+    pub outline: bool,
+    pub outline_thickness: String,
+    pub bg_opacity: i32,
+    pub bold: bool,
+}
+
+impl Default for SubtitleAppearance {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            color: "White".into(),
+            outline: true,
+            outline_thickness: "Normal".into(),
+            bg_opacity: 0,
+            bold: false,
+        }
+    }
+}
+
+impl SubtitleAppearance {
+    pub fn from_settings(s: &AppSettings) -> Self {
+        Self {
+            scale: s.subtitle_scale.clamp(0.4, 3.0),
+            color: s.subtitle_color.clone(),
+            outline: s.subtitle_outline,
+            outline_thickness: s.subtitle_outline_thickness.clone(),
+            bg_opacity: s.subtitle_bg_opacity.clamp(0, 100),
+            bold: s.subtitle_bold,
+        }
+    }
+}
+
+/// Per-video persisted playback preferences (tracks, subtitle appearance, sync, framing).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MediaPrefs {
+    pub audio_track_id: Option<String>,
+    pub audio_track_name: Option<String>,
+    pub audio_track_index: Option<usize>,
+
+    pub subtitle_pref_set: bool,
+    pub subtitle_disabled: bool,
+    pub subtitle_track_id: Option<String>,
+    pub subtitle_track_name: Option<String>,
+    pub subtitle_track_index: Option<usize>,
+    pub external_subtitles: Vec<String>,
+
+    pub sub_scale: Option<f32>,
+    pub sub_delay_ms: i64,
+    pub sub_color: Option<String>,
+    pub sub_outline_thickness: Option<String>,
+    pub sub_bg_opacity: Option<i32>,
+    pub sub_bold: Option<bool>,
+
+    pub audio_delay_ms: i64,
+
+    pub rate: Option<f32>,
+    pub aspect_ratio: Option<String>,
+    pub crop_ratio: Option<String>,
+    pub video_fit: Option<String>,
+    pub video_flip: Option<String>,
+    pub video_rotate_deg: Option<i32>,
+    pub video_adjust: Option<VideoAdjust>,
+}
+
+/// Canonical lookup key for local media paths (falls back cleanly for streams / non-existent demo paths).
+pub fn canonical_media_key(path: &str) -> String {
+    if path.contains("://") {
+        return path.to_string();
+    }
+    Path::new(path)
+        .canonicalize()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string())
+}
+
+pub fn format_subtitle_size_label(scale: f32) -> String {
+    let pct = (scale * 100.0).round() as i32;
+    match pct {
+        ..=82 => format!("Small ({pct}%)"),
+        83..=115 => format!("Medium ({pct}%)"),
+        116..=155 => format!("Large ({pct}%)"),
+        _ => format!("XL ({pct}%)"),
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersistedLibrary {
@@ -321,6 +415,7 @@ pub struct PersistedLibrary {
     pub network_streams: Vec<SavedStream>,
     pub recent: Vec<ResumeEntry>,
     pub resume_map: HashMap<String, ResumeEntry>,
+    pub media_prefs: HashMap<String, MediaPrefs>,
 }
 
 pub fn app_support_dir() -> PathBuf {

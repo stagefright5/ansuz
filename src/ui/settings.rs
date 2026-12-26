@@ -349,14 +349,14 @@ fn category_body(s: &AppState, cat: SettingsCategory, t: &VlcTokens) -> El {
                     t,
                 ))
                 .child(setting_row(
-                    "App Icon (Magic Rune)",
-                    "Switch the live macOS Dock icon between Obsidian Dark and Alabaster Light Magic Rune VLC cones.",
+                    "App Icon (Ansuz ᚨ)",
+                    "Switch the live macOS Dock icon between Obsidian Dark and Alabaster Light Ansuz (ᚨ) icons.",
                     icon_picker,
                     t,
                 ))
                 .child(setting_row(
                     "Accent Color",
-                    "Customize VLC's signature orange accent across controls, seek bar, and badges.",
+                    "Customize Ansuz's signature amber accent across controls, seek bar, and badges.",
                     col().items_end().gap(8.0).child(swatches).child(hex_row),
                     t,
                 ))
@@ -387,7 +387,13 @@ fn category_body(s: &AppState, cat: SettingsCategory, t: &VlcTokens) -> El {
                 "Restore factory defaults for appearance, playback, and subtitle settings.",
                 seg_chip("Reset Defaults", false, t).on_press(|s: &mut AppState, tx: &mut Tx| {
                     s.settings = Default::default();
+                    s.global_subtitle_defaults =
+                        crate::persistence::SubtitleAppearance::from_settings(&s.settings);
+                    s.sub_scale = s.settings.subtitle_scale;
                     s.set_theme_mode(ThemeMode::Dark, tx);
+                    s.sync_subtitle_style();
+                    s.engine
+                        .send(crate::vlc::EngineCommand::SetSubScale(s.sub_scale));
                     s.persist_settings();
                     s.show_osd("Settings Reset to Defaults", None);
                 }),
@@ -686,8 +692,8 @@ fn category_body(s: &AppState, cat: SettingsCategory, t: &VlcTokens) -> El {
                     t,
                 ))
                 .child(toggle_row(
-                    "Allow 200% Cone Volume Boost",
-                    "Enable software amplification past 100% on the cone volume slider.",
+                    "Allow 200% Volume Boost",
+                    "Enable software amplification past 100% on the volume meter.",
                     s.settings.allow_volume_boost_200,
                     t,
                     |s| {
@@ -772,7 +778,7 @@ fn category_body(s: &AppState, cat: SettingsCategory, t: &VlcTokens) -> El {
                 .child(group_title("Subtitle Discovery & Style", t))
                 .child(setting_row(
                     "Subtitle Auto-Detection Precision",
-                    "Plain-English matching rule for sibling .srt/.ass files in the same folder (replaces VLC's 0–4 numbers).",
+                    "Plain-English matching rule for sibling .srt/.ass files in the same folder.",
                     detect_col,
                     t,
                 ))
@@ -787,6 +793,21 @@ fn category_body(s: &AppState, cat: SettingsCategory, t: &VlcTokens) -> El {
                             s.settings.default_subtitle_lang = v.into();
                             s.persist_settings();
                         },
+                    ),
+                    t,
+                ))
+                .child(setting_row(
+                    "Subtitle Size",
+                    "Default subtitle text size scale applied when opening videos (also saved per video).",
+                    row().gap(4.0).children(
+                        [("75%", 0.75f32), ("100%", 1.0), ("135%", 1.35), ("175%", 1.75)]
+                            .into_iter()
+                            .map(|(lbl, sc)| {
+                                let on = (s.sub_scale - sc).abs() < 0.06;
+                                seg_chip(lbl, on, t).on_press(move |s: &mut AppState| {
+                                    s.set_sub_scale(sc);
+                                })
+                            }),
                     ),
                     t,
                 ))
@@ -959,8 +980,8 @@ fn category_body(s: &AppState, cat: SettingsCategory, t: &VlcTokens) -> El {
                     t,
                 ));
             let adv = toggle_row(
-                "Give VLC Real-Time Priority",
-                "Prioritize decoder threads during heavy system load.",
+                "Real-Time Decoder Priority",
+                "Prioritize media decoder threads during heavy system load.",
                 s.settings.realtime_priority,
                 t,
                 |s| {
@@ -974,7 +995,7 @@ fn category_body(s: &AppState, cat: SettingsCategory, t: &VlcTokens) -> El {
             let basic = col()
                 .w_full()
                 .gap(12.0)
-                .child(group_title("Bundled VLC 4 Engine", t))
+                .child(group_title("Bundled Media Engine", t))
                 .child(setting_row(
                     "libVLC Version",
                     "Self-contained libVLC 4.0 runtime packaged inside Ansuz.",
@@ -985,7 +1006,7 @@ fn category_body(s: &AppState, cat: SettingsCategory, t: &VlcTokens) -> El {
                 ))
                 .child(setting_row(
                     "Runtime Location",
-                    "Active path from which libvlc.dylib and VLC plugins were loaded.",
+                    "Active path from which libvlc.dylib and media plugins were loaded.",
                     text(if s.vlc_runtime_dir.is_empty() {
                         "Bundled (.app/Contents/Resources/vlc)".into()
                     } else {
@@ -996,7 +1017,7 @@ fn category_body(s: &AppState, cat: SettingsCategory, t: &VlcTokens) -> El {
                     .truncate_middle(),
                     t,
                 ));
-            let adv = text("Internal VLC plugins (396 modules) are managed automatically by the bundled libVLC 4.0 runtime.")
+            let adv = text("Bundled libVLC 4.0 runtime plugins (396 modules) are managed automatically.")
                 .font(TextStyle::new(11.5, 400.0))
                 .color(t.text_muted)
                 .wrap();

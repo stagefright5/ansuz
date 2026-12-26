@@ -12,7 +12,7 @@ use crate::state::{
 };
 use crate::theme::VlcTokens;
 use crate::ui::player::open_subtitle_file_dialog;
-use crate::vlc::{EngineCommand, TrackKind, VideoAdjust};
+use crate::vlc::EngineCommand;
 
 pub fn inspector_sidebar(s: &AppState, active: InspectorTab, t: &VlcTokens) -> El {
     let mut tabs = row()
@@ -106,26 +106,14 @@ fn subtitles_tab(s: &AppState, t: &VlcTokens) -> El {
     let none_on = !s.subtitle_tracks.iter().any(|st| st.selected);
     track_list = track_list.child(
         pill_row("Off (No Subtitles)", none_on, t).on_press(|s: &mut AppState| {
-            for st in &mut s.subtitle_tracks {
-                st.selected = false;
-            }
-            s.engine.send(EngineCommand::SelectTrack {
-                kind: TrackKind::Subtitle,
-                track_id: None,
-            });
+            s.select_subtitle_track(None);
         }),
     );
     for tr in &s.subtitle_tracks {
         let id = tr.id.clone();
         track_list = track_list.child(pill_row(&tr.name, tr.selected, t).on_press(
             move |s: &mut AppState| {
-                for st in &mut s.subtitle_tracks {
-                    st.selected = st.id == id;
-                }
-                s.engine.send(EngineCommand::SelectTrack {
-                    kind: TrackKind::Subtitle,
-                    track_id: Some(id.clone()),
-                });
+                s.select_subtitle_track(Some(id.clone()));
             },
         ));
     }
@@ -213,6 +201,30 @@ fn subtitles_tab(s: &AppState, t: &VlcTokens) -> El {
         );
     }
 
+    let outline_pills = row().w_full().gap(4.0).children(
+        ["None", "Thin", "Normal", "Thick"].into_iter().map(|th| {
+            let on = s.settings.subtitle_outline_thickness == th;
+            chip_btn(th, on, t).on_press(move |s: &mut AppState| {
+                s.set_subtitle_outline_thickness(th);
+            })
+        }),
+    );
+
+    let bg_pills = row().w_full().gap(4.0).children(
+        [("0%", 0), ("25%", 25), ("50%", 50), ("75%", 75), ("100%", 100)]
+            .into_iter()
+            .map(|(lbl, pct)| {
+                let on = s.settings.subtitle_bg_opacity == pct;
+                chip_btn(lbl, on, t).on_press(move |s: &mut AppState| {
+                    s.set_subtitle_bg_opacity(pct);
+                })
+            }),
+    );
+
+    let bold_toggle = inline_switch("Bold Subtitle Text", s.settings.subtitle_bold, t).on_press(
+        |s: &mut AppState| s.set_subtitle_bold(!s.settings.subtitle_bold),
+    );
+
     let lang_pills = row().w_full().gap(4.0).children(
         ["English", "Japanese", "Spanish", "Off"]
             .into_iter()
@@ -283,6 +295,19 @@ fn subtitles_tab(s: &AppState, t: &VlcTokens) -> El {
                 )
                 .child(sub_color_row)
                 .child(
+                    text("Outline")
+                        .font(TextStyle::new(11.5, 500.0))
+                        .color(t.text_secondary),
+                )
+                .child(outline_pills)
+                .child(
+                    text("Background Opacity")
+                        .font(TextStyle::new(11.5, 500.0))
+                        .color(t.text_secondary),
+                )
+                .child(bg_pills)
+                .child(bold_toggle)
+                .child(
                     text("Preferred Language")
                         .font(TextStyle::new(11.5, 500.0))
                         .color(t.text_secondary),
@@ -313,13 +338,7 @@ fn audio_tab(s: &AppState, t: &VlcTokens) -> El {
             let id = tr.id.clone();
             track_list = track_list.child(pill_row(&tr.name, tr.selected, t).on_press(
                 move |s: &mut AppState| {
-                    for at in &mut s.audio_tracks {
-                        at.selected = at.id == id;
-                    }
-                    s.engine.send(EngineCommand::SelectTrack {
-                        kind: TrackKind::Audio,
-                        track_id: Some(id.clone()),
-                    });
+                    s.select_audio_track(Some(id.clone()));
                 },
             ));
         }
@@ -346,8 +365,7 @@ fn audio_tab(s: &AppState, t: &VlcTokens) -> El {
             let active = s.active_audio_device.as_deref() == Some(dev.id.as_str());
             device_list = device_list.child(pill_row(&dev.description, active, t).on_press(
                 move |s: &mut AppState| {
-                    s.active_audio_device = Some(id.clone());
-                    s.engine.send(EngineCommand::SetAudioDevice(id.clone()));
+                    s.select_audio_device(id.clone());
                 },
             ));
         }
@@ -502,7 +520,7 @@ fn video_tab(s: &AppState, t: &VlcTokens) -> El {
         .map(|(lbl, mode)| {
             let on = s.video_flip == mode;
             chip_btn(lbl, on, t).on_press(move |s: &mut AppState| {
-                s.video_flip = mode;
+                s.set_video_flip(mode);
             })
         }),
     );
@@ -511,7 +529,7 @@ fn video_tab(s: &AppState, t: &VlcTokens) -> El {
         [0, 90, 180, 270].into_iter().map(|deg| {
             let on = s.video_rotate_deg == deg;
             chip_btn(&format!("{deg}°"), on, t).on_press(move |s: &mut AppState| {
-                s.video_rotate_deg = deg;
+                s.set_video_rotate_deg(deg);
             })
         }),
     );
@@ -522,9 +540,7 @@ fn video_tab(s: &AppState, t: &VlcTokens) -> El {
             .map(|mode| {
                 let on = s.video_fit == mode;
                 chip_btn(mode.label(), on, t).on_press(move |s: &mut AppState| {
-                    s.video_fit = mode;
-                    let scale = if mode == VideoFitMode::Original { 1.0 } else { 0.0 };
-                    s.engine.send(EngineCommand::SetVideoScale(scale));
+                    s.set_video_fit(mode);
                 })
             }),
     );
@@ -550,7 +566,7 @@ fn video_tab(s: &AppState, t: &VlcTokens) -> El {
     let adj_toggle = inline_switch("Color Adjustments", s.video_adjust.enabled, t).on_press(
         |s: &mut AppState| {
             s.video_adjust.enabled = !s.video_adjust.enabled;
-            s.sync_video_adjust();
+            s.save_video_adjust();
         },
     );
 
@@ -567,7 +583,7 @@ fn video_tab(s: &AppState, t: &VlcTokens) -> El {
         |s, f| {
             s.video_adjust.enabled = true;
             s.video_adjust.brightness = (f * 2.0).clamp(0.0, 2.0);
-            s.sync_video_adjust();
+            s.save_video_adjust();
         },
     );
     let contrast_s = param_slider(
@@ -582,7 +598,7 @@ fn video_tab(s: &AppState, t: &VlcTokens) -> El {
         |s, f| {
             s.video_adjust.enabled = true;
             s.video_adjust.contrast = (f * 2.0).clamp(0.0, 2.0);
-            s.sync_video_adjust();
+            s.save_video_adjust();
         },
     );
     let sat_s = param_slider(
@@ -597,7 +613,7 @@ fn video_tab(s: &AppState, t: &VlcTokens) -> El {
         |s, f| {
             s.video_adjust.enabled = true;
             s.video_adjust.saturation = (f * 3.0).clamp(0.0, 3.0);
-            s.sync_video_adjust();
+            s.save_video_adjust();
         },
     );
     let gamma_s = param_slider(
@@ -612,18 +628,12 @@ fn video_tab(s: &AppState, t: &VlcTokens) -> El {
         |s, f| {
             s.video_adjust.enabled = true;
             s.video_adjust.gamma = (0.1 + f * 3.9).clamp(0.1, 4.0);
-            s.sync_video_adjust();
+            s.save_video_adjust();
         },
     );
 
     let reset_btn = chip_btn("Reset Video Adjustments", false, t).on_press(|s: &mut AppState| {
-        s.video_flip = VideoFlip::None;
-        s.video_rotate_deg = 0;
-        s.video_fit = VideoFitMode::Fit;
-        s.set_aspect_ratio("Default");
-        s.set_crop_ratio("Default");
-        s.video_adjust = VideoAdjust::neutral();
-        s.sync_video_adjust();
+        s.reset_video_transforms();
     });
 
     col()

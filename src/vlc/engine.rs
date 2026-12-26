@@ -383,12 +383,30 @@ fn run_vlc_worker(
     let mut current_eq: *mut libvlc_equalizer_t = std::ptr::null_mut();
     let mut is_paused = false;
 
+    let apply_freetype_style = |api: &LibVlcApi, style: &SubtitleStyle| unsafe {
+        if let Some(put_int) = api.config_put_int {
+            let bg_alpha =
+                ((style.bg_opacity.clamp(0, 100) as f32 / 100.0) * 255.0).round() as i64;
+            (put_int)(c"freetype-color".as_ptr(), (style.color_rgb & 0xFFFFFF) as i64);
+            (put_int)(
+                c"freetype-outline-thickness".as_ptr(),
+                style.outline_thickness.clamp(0, 6) as i64,
+            );
+            (put_int)(c"freetype-background-opacity".as_ptr(), bg_alpha);
+            (put_int)(
+                c"freetype-bold".as_ptr(),
+                if style.bold { 1 } else { 0 },
+            );
+        }
+    };
+
     let open_media_with_style = |api: &LibVlcApi,
                                  source: &MediaSource,
                                  style: &SubtitleStyle|
      -> *mut libvlc_media_t {
+        apply_freetype_style(api, style);
         unsafe {
-            let media = match source {
+            match source {
                 MediaSource::File(path) => {
                     if let Ok(cpath) = CString::new(path.to_string_lossy().as_bytes()) {
                         (api.libvlc_media_new_path)(cpath.as_ptr())
@@ -403,26 +421,7 @@ fn run_vlc_worker(
                         std::ptr::null_mut()
                     }
                 }
-            };
-            if !media.is_null() {
-                let bg_alpha = ((style.bg_opacity.clamp(0, 100) as f32 / 100.0) * 255.0).round() as i32;
-                let opts = [
-                    format!(":freetype-color={}", style.color_rgb & 0xFFFFFF),
-                    format!(":freetype-outline-thickness={}", style.outline_thickness.clamp(0, 6)),
-                    format!(":freetype-background-opacity={bg_alpha}"),
-                    if style.bold {
-                        ":freetype-bold".to_string()
-                    } else {
-                        ":no-freetype-bold".to_string()
-                    },
-                ];
-                for opt in &opts {
-                    if let Ok(copt) = CString::new(opt.as_str()) {
-                        (api.libvlc_media_add_option)(media, copt.as_ptr());
-                    }
-                }
             }
-            media
         }
     };
 
@@ -548,24 +547,38 @@ fn run_vlc_worker(
                 },
                 EngineCommand::SetSubtitleStyle(style) => unsafe {
                     let changed = current_sub_style != style;
+                    let bold_changed = current_sub_style.bold != style.bold;
                     current_sub_style = style;
+                    apply_freetype_style(&api, &current_sub_style);
                     if changed && !current_media.is_null() {
-                        if let Some(src) = current_source.clone() {
+                        if bold_changed {
+                            // `freetype-bold` is read during text-renderer creation; reopen
+                            // seamlessly at the current timestamp (AppState re-arms track/delay restore).
+                            if let Some(src) = current_source.clone() {
+                                let cur_us = (api.libvlc_media_player_get_time)(mp);
+                                let was_paused = is_paused;
+                                let media = open_media_with_style(&api, &src, &current_sub_style);
+                                if !media.is_null() {
+                                    (api.libvlc_media_release)(current_media);
+                                    current_media = media;
+                                    (api.libvlc_media_player_set_media)(mp, current_media);
+                                    (api.libvlc_media_player_play)(mp);
+                                    if cur_us > 0 {
+                                        (api.libvlc_media_player_set_time)(mp, cur_us, false);
+                                    }
+                                    if was_paused {
+                                        (api.libvlc_media_player_set_pause)(mp, 1);
+                                    }
+                                    emit_tracks(&api, mp, current_media, &event_tx, &waker);
+                                }
+                            }
+                        } else {
+                            // Color, outline thickness, and background opacity are read live in
+                            // libfreetype's UpdateDefaultLiveStyles — flush active SPU in-place
+                            // without reloading media or resetting Audio/Subtitle tracks!
                             let cur_us = (api.libvlc_media_player_get_time)(mp);
-                            let was_paused = is_paused;
-                            let media = open_media_with_style(&api, &src, &current_sub_style);
-                            if !media.is_null() {
-                                (api.libvlc_media_release)(current_media);
-                                current_media = media;
-                                (api.libvlc_media_player_set_media)(mp, current_media);
-                                (api.libvlc_media_player_play)(mp);
-                                if cur_us > 0 {
-                                    (api.libvlc_media_player_set_time)(mp, cur_us, false);
-                                }
-                                if was_paused {
-                                    (api.libvlc_media_player_set_pause)(mp, 1);
-                                }
-                                emit_tracks(&api, mp, current_media, &event_tx, &waker);
+                            if cur_us >= 0 {
+                                (api.libvlc_media_player_set_time)(mp, cur_us, false);
                             }
                         }
                     }

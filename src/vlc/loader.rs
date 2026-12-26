@@ -17,6 +17,7 @@ pub struct LibVlcApi {
     pub libvlc_release: FnRelease,
     pub libvlc_get_version: FnGetVersion,
     pub libvlc_free: FnFree,
+    pub config_put_int: Option<FnConfigPutInt>,
 
     pub libvlc_media_new_path: FnMediaNewPath,
     pub libvlc_media_new_location: FnMediaNewLocation,
@@ -199,6 +200,7 @@ impl LibVlcApi {
                 libvlc_release: load_sym(&vlc_lib, b"libvlc_release\0")?,
                 libvlc_get_version,
                 libvlc_free: load_sym(&vlc_lib, b"libvlc_free\0")?,
+                config_put_int: load_sym(&core_lib, b"config_PutInt\0").ok(),
 
                 libvlc_media_new_path: load_sym(&vlc_lib, b"libvlc_media_new_path\0")?,
                 libvlc_media_new_location: load_sym(&vlc_lib, b"libvlc_media_new_location\0")?,

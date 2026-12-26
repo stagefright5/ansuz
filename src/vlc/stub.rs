@@ -57,6 +57,31 @@ pub fn spawn_stub_engine_with_error(
             let mut playing = true;
             let mut volume = 100;
             let mut muted = false;
+            let mut current_title = "Untitled".to_string();
+            let mut video_tracks: Vec<TrackInfo> = Vec::new();
+            let mut audio_tracks: Vec<TrackInfo> = Vec::new();
+            let mut subtitle_tracks: Vec<TrackInfo> = Vec::new();
+
+            let emit_stub_tracks = |event_tx: &mpsc::Sender<EngineEvent>,
+                                    title: &str,
+                                    video: &[TrackInfo],
+                                    audio: &[TrackInfo],
+                                    subtitles: &[TrackInfo]| {
+                let _ = event_tx.send(EngineEvent::TracksUpdated {
+                    video: video.to_vec(),
+                    audio: audio.to_vec(),
+                    subtitles: subtitles.to_vec(),
+                    meta: MediaMeta {
+                        title: title.to_string(),
+                        artist: String::new(),
+                        album: String::new(),
+                        video_codec: "HEVC".into(),
+                        audio_codec: "AAC".into(),
+                        resolution: "1920×1080".into(),
+                        sample_rate: "48.0 kHz · 6 ch".into(),
+                    },
+                });
+            };
 
             while let Ok(cmd) = cmd_rx.recv() {
                 match cmd {
@@ -65,7 +90,7 @@ pub fn spawn_stub_engine_with_error(
                         source,
                         start_time_ms,
                     } => {
-                        let title = match source {
+                        current_title = match source {
                             MediaSource::File(p) => p
                                 .file_stem()
                                 .map(|s| s.to_string_lossy().into_owned())
@@ -75,87 +100,83 @@ pub fn spawn_stub_engine_with_error(
                         time_ms = start_time_ms.unwrap_or(0);
                         duration_ms = 1_386_000;
                         playing = true;
+                        video_tracks = vec![TrackInfo {
+                            id: "v0".into(),
+                            name: "HEVC 1080p".into(),
+                            language: None,
+                            codec: "HEVC".into(),
+                            selected: true,
+                            kind: TrackKind::Video,
+                            width: 1920,
+                            height: 1080,
+                            channels: 0,
+                            sample_rate: 0,
+                        }];
+                        audio_tracks = vec![
+                            TrackInfo {
+                                id: "a0".into(),
+                                name: "English (5.1 AAC)".into(),
+                                language: Some("en".into()),
+                                codec: "AAC".into(),
+                                selected: true,
+                                kind: TrackKind::Audio,
+                                width: 0,
+                                height: 0,
+                                channels: 6,
+                                sample_rate: 48000,
+                            },
+                            TrackInfo {
+                                id: "a1".into(),
+                                name: "Japanese (Stereo)".into(),
+                                language: Some("ja".into()),
+                                codec: "FLAC".into(),
+                                selected: false,
+                                kind: TrackKind::Audio,
+                                width: 0,
+                                height: 0,
+                                channels: 2,
+                                sample_rate: 48000,
+                            },
+                        ];
+                        subtitle_tracks = vec![
+                            TrackInfo {
+                                id: "s0".into(),
+                                name: "English [ASS]".into(),
+                                language: Some("en".into()),
+                                codec: "ASS".into(),
+                                selected: true,
+                                kind: TrackKind::Subtitle,
+                                width: 0,
+                                height: 0,
+                                channels: 0,
+                                sample_rate: 0,
+                            },
+                            TrackInfo {
+                                id: "s1".into(),
+                                name: "Spanish [SRT]".into(),
+                                language: Some("es".into()),
+                                codec: "SRT".into(),
+                                selected: false,
+                                kind: TrackKind::Subtitle,
+                                width: 0,
+                                height: 0,
+                                channels: 0,
+                                sample_rate: 0,
+                            },
+                        ];
                         let _ = event_tx.send(EngineEvent::StatusChanged(PlaybackStatus::Playing));
                         let _ = event_tx.send(EngineEvent::DurationChanged(duration_ms));
                         let _ = event_tx.send(EngineEvent::TimeChanged {
                             time_ms,
                             position: time_ms as f64 / duration_ms as f64,
                         });
-                        let _ = event_tx.send(EngineEvent::TracksUpdated {
-                            video: vec![TrackInfo {
-                                id: "v0".into(),
-                                name: "HEVC 1080p".into(),
-                                language: None,
-                                codec: "HEVC".into(),
-                                selected: true,
-                                kind: TrackKind::Video,
-                                width: 1920,
-                                height: 1080,
-                                channels: 0,
-                                sample_rate: 0,
-                            }],
-                            audio: vec![
-                                TrackInfo {
-                                    id: "a0".into(),
-                                    name: "English (5.1 AAC)".into(),
-                                    language: Some("en".into()),
-                                    codec: "AAC".into(),
-                                    selected: true,
-                                    kind: TrackKind::Audio,
-                                    width: 0,
-                                    height: 0,
-                                    channels: 6,
-                                    sample_rate: 48000,
-                                },
-                                TrackInfo {
-                                    id: "a1".into(),
-                                    name: "Japanese (Stereo)".into(),
-                                    language: Some("ja".into()),
-                                    codec: "FLAC".into(),
-                                    selected: false,
-                                    kind: TrackKind::Audio,
-                                    width: 0,
-                                    height: 0,
-                                    channels: 2,
-                                    sample_rate: 48000,
-                                },
-                            ],
-                            subtitles: vec![
-                                TrackInfo {
-                                    id: "s0".into(),
-                                    name: "English [ASS]".into(),
-                                    language: Some("en".into()),
-                                    codec: "ASS".into(),
-                                    selected: true,
-                                    kind: TrackKind::Subtitle,
-                                    width: 0,
-                                    height: 0,
-                                    channels: 0,
-                                    sample_rate: 0,
-                                },
-                                TrackInfo {
-                                    id: "s1".into(),
-                                    name: "Spanish [SRT]".into(),
-                                    language: Some("es".into()),
-                                    codec: "SRT".into(),
-                                    selected: false,
-                                    kind: TrackKind::Subtitle,
-                                    width: 0,
-                                    height: 0,
-                                    channels: 0,
-                                    sample_rate: 0,
-                                },
-                            ],
-                            meta: MediaMeta {
-                                title,
-                                artist: String::new(),
-                                album: String::new(),
-                                video_codec: "HEVC".into(),
-                                audio_codec: "AAC".into(),
-                                resolution: "1920×1080".into(),
-                                sample_rate: "48.0 kHz · 6 ch".into(),
-                            },
-                        });
+                        emit_stub_tracks(
+                            &event_tx,
+                            &current_title,
+                            &video_tracks,
+                            &audio_tracks,
+                            &subtitle_tracks,
+                        );
                         let _ = event_tx.send(EngineEvent::AudioDevicesUpdated {
                             devices: vec![
                                 AudioDevice {
@@ -169,6 +190,56 @@ pub fn spawn_stub_engine_with_error(
                             ],
                             active_id: Some("macbook-speakers".into()),
                         });
+                    }
+                    EngineCommand::SelectTrack { kind, track_id } => {
+                        let list = match kind {
+                            TrackKind::Video => &mut video_tracks,
+                            TrackKind::Audio => &mut audio_tracks,
+                            TrackKind::Subtitle => &mut subtitle_tracks,
+                        };
+                        for tr in list.iter_mut() {
+                            tr.selected = track_id.as_deref() == Some(tr.id.as_str());
+                        }
+                        emit_stub_tracks(
+                            &event_tx,
+                            &current_title,
+                            &video_tracks,
+                            &audio_tracks,
+                            &subtitle_tracks,
+                        );
+                    }
+                    EngineCommand::AddSubtitleFile(path) => {
+                        let name = path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "External.srt".into());
+                        let id = format!("ext:{}", path.display());
+                        for st in &mut subtitle_tracks {
+                            st.selected = false;
+                        }
+                        if let Some(existing) = subtitle_tracks.iter_mut().find(|t| t.id == id) {
+                            existing.selected = true;
+                        } else {
+                            subtitle_tracks.push(TrackInfo {
+                                id,
+                                name,
+                                language: None,
+                                codec: "SRT".into(),
+                                selected: true,
+                                kind: TrackKind::Subtitle,
+                                width: 0,
+                                height: 0,
+                                channels: 0,
+                                sample_rate: 0,
+                            });
+                        }
+                        emit_stub_tracks(
+                            &event_tx,
+                            &current_title,
+                            &video_tracks,
+                            &audio_tracks,
+                            &subtitle_tracks,
+                        );
                     }
                     EngineCommand::Play => {
                         playing = true;

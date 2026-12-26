@@ -12,7 +12,6 @@ use crate::ui::inspector::inspector_sidebar;
 use crate::ui::library_sidebar::compact_library_sidebar;
 use crate::ui::queue::queue_drawer;
 use crate::ui::top_bar::top_bar;
-use crate::vlc::{EngineCommand, TrackKind};
 
 pub fn player_view(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, layer: &mut Vec<El>) -> El {
     let chrome_visible = s.should_show_chrome();
@@ -571,13 +570,7 @@ fn quick_popover_overlay(
                     track_scroll = track_scroll.child(
                         selectable_row(&label, track.selected, t).on_press(
                             move |s: &mut AppState| {
-                                for at in &mut s.audio_tracks {
-                                    at.selected = at.id == id;
-                                }
-                                s.engine.send(EngineCommand::SelectTrack {
-                                    kind: TrackKind::Audio,
-                                    track_id: Some(id.clone()),
-                                });
+                                s.select_audio_track(Some(id.clone()));
                                 s.active_popover = None;
                             },
                         ),
@@ -605,8 +598,7 @@ fn quick_popover_overlay(
                     dev_scroll = dev_scroll.child(
                         selectable_row(&dev.description, active, t).on_press(
                             move |s: &mut AppState| {
-                                s.active_audio_device = Some(dev_id.clone());
-                                s.engine.send(EngineCommand::SetAudioDevice(dev_id.clone()));
+                                s.select_audio_device(dev_id.clone());
                                 s.active_popover = None;
                             },
                         ),
@@ -672,13 +664,7 @@ fn quick_popover_overlay(
             let none_selected = !s.subtitle_tracks.iter().any(|st| st.selected);
             list_scroll = list_scroll.child(
                 selectable_row("Off (Disabled)", none_selected, t).on_press(|s: &mut AppState| {
-                    for st in &mut s.subtitle_tracks {
-                        st.selected = false;
-                    }
-                    s.engine.send(EngineCommand::SelectTrack {
-                        kind: TrackKind::Subtitle,
-                        track_id: None,
-                    });
+                    s.select_subtitle_track(None);
                     s.active_popover = None;
                 }),
             );
@@ -687,13 +673,7 @@ fn quick_popover_overlay(
                 list_scroll = list_scroll.child(
                     selectable_row(&track.name, track.selected, t).on_press(
                         move |s: &mut AppState| {
-                            for st in &mut s.subtitle_tracks {
-                                st.selected = st.id == id;
-                            }
-                            s.engine.send(EngineCommand::SelectTrack {
-                                kind: TrackKind::Subtitle,
-                                track_id: Some(id.clone()),
-                            });
+                            s.select_subtitle_track(Some(id.clone()));
                             s.active_popover = None;
                         },
                     ),
@@ -853,7 +833,7 @@ pub fn open_subtitle_file_dialog(tx: &mut Tx) {
     tx.open_files(opts, |s: &mut AppState, res, _| {
         if let Ok(Some(files)) = res {
             for p in files {
-                s.engine.send(EngineCommand::AddSubtitleFile(p));
+                s.add_subtitle_file(p);
             }
             s.show_osd("Subtitle Loaded", None);
         }

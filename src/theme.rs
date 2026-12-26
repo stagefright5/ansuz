@@ -22,8 +22,8 @@ pub struct AccentPreset {
 
 pub const ACCENT_PRESETS: &[AccentPreset] = &[
     AccentPreset {
-        id: "cone-orange",
-        label: "VLC Orange",
+        id: "ansuz-amber",
+        label: "Ansuz Amber",
         hex: "#FF8800",
         rgb: 0xFF8800,
     },

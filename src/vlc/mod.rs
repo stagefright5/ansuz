@@ -49,7 +49,8 @@ pub enum PlaybackStatus {
     Error,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VideoAdjust {
     pub enabled: bool,
     pub contrast: f32,   // 0.0..=2.0 (default 1.0)
