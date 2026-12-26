@@ -255,3 +255,80 @@ pub fn make_demo_cinema_frame(width: u32, height: u32) -> ByteFrame {
         planes: [bgrx, Vec::new()],
     }
 }
+
+/// Optional headless-only BGRA frame reel (`ANSUZ_DEMO_BGRA_PATH`) for deterministic README demos.
+pub struct DemoVideoReel {
+    file: std::fs::File,
+    width: u32,
+    height: u32,
+    frame_bytes: usize,
+    total_frames: usize,
+    next_frame: usize,
+    seq: u64,
+}
+
+impl DemoVideoReel {
+    pub fn from_env() -> Option<Self> {
+        let path = std::env::var("ANSUZ_DEMO_BGRA_PATH").ok()?;
+        let file = std::fs::File::open(&path).ok()?;
+        let width = std::env::var("ANSUZ_DEMO_WIDTH")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(960);
+        let height = std::env::var("ANSUZ_DEMO_HEIGHT")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(540);
+        let frame_bytes = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+        let file_len = file.metadata().ok()?.len() as usize;
+        let total_frames = if frame_bytes > 0 {
+            file_len / frame_bytes
+        } else {
+            0
+        };
+        if total_frames == 0 {
+            return None;
+        }
+        Some(Self {
+            file,
+            width,
+            height,
+            frame_bytes,
+            total_frames,
+            next_frame: 0,
+            seq: 2,
+        })
+    }
+
+    pub fn push_next(&mut self, surface: &NativeSurface) -> bool {
+        use std::io::{Read, Seek, SeekFrom};
+        let offset = (self.next_frame * self.frame_bytes) as u64;
+        if self.file.seek(SeekFrom::Start(offset)).is_err() {
+            return false;
+        }
+        let mut buf = vec![0u8; self.frame_bytes];
+        if self.file.read_exact(&mut buf).is_err() {
+            return false;
+        }
+        self.next_frame = (self.next_frame + 1) % self.total_frames;
+        let frame = ByteFrame {
+            width: self.width,
+            height: self.height,
+            format: Format::Bgra,
+            color: ColorInfo {
+                matrix: Matrix::Bt709,
+                transfer: Transfer::Srgb,
+                gamut: ColorGamut::Srgb,
+            },
+            planes: [buf, Vec::new()],
+        };
+        if let Ok(pb) = PixelBuffer::from_bytes(&frame) {
+            let id = self.seq;
+            self.seq += 1;
+            let _ = surface.push(pb, id);
+            true
+        } else {
+            false
+        }
+    }
+}

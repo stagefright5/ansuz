@@ -524,6 +524,7 @@ pub struct AppState {
     pub resume_prompt: Option<ResumePrompt>,
     pub last_resume_save: Instant,
     pub select_open_key: Option<String>,
+    pub demo_reel: Option<crate::vlc::surface_bridge::DemoVideoReel>,
 }
 
 impl AppState {
@@ -736,14 +737,41 @@ impl AppState {
             resume_prompt: None,
             last_resume_save: Instant::now(),
             select_open_key: None,
+            demo_reel: if headless {
+                crate::vlc::surface_bridge::DemoVideoReel::from_env()
+            } else {
+                None
+            },
         };
 
         if headless {
             s.seed_demo_playback_state();
+            if let Some(reel) = &mut s.demo_reel {
+                reel.push_next(&s.engine.surface);
+            }
         } else {
             s.sync_subtitle_style();
         }
         s
+    }
+
+    pub fn advance_demo_reel(&mut self, dt: f64) -> bool {
+        if !self.headless {
+            return false;
+        }
+        let Some(reel) = &mut self.demo_reel else {
+            return false;
+        };
+        if !matches!(self.status, PlaybackStatus::Playing) {
+            return false;
+        }
+        let pushed = reel.push_next(&self.engine.surface);
+        if dt > 0.0 && self.duration_ms > 0 {
+            let delta_ms = (dt * 1000.0 * self.rate as f64).round() as i64;
+            self.time_ms = (self.time_ms + delta_ms) % self.duration_ms;
+            self.position = (self.time_ms as f64 / self.duration_ms as f64).clamp(0.0, 1.0);
+        }
+        pushed
     }
 
     pub fn seed_demo_playback_state(&mut self) {
@@ -871,6 +899,236 @@ impl AppState {
         ];
         self.queue_index = Some(0);
         self.next_queue_id = 4;
+
+        // When recording public-domain README demos, swap demo metadata to 100% open-licensed titles.
+        if self.demo_reel.is_some() {
+            self.current_title = "Big_Buck_Bunny_1080p.mp4".into();
+            self.current_folder = "Open Movies".into();
+            self.current_path = Some("/demo/Open Movies/Big_Buck_Bunny_1080p.mp4".into());
+            self.time_ms = 62_000;
+            self.duration_ms = 596_000;
+            self.position = self.time_ms as f64 / self.duration_ms as f64;
+            self.volume = 100;
+            self.audio_tracks = vec![
+                TrackInfo {
+                    id: "a0".into(),
+                    name: "English · 5.1 Surround AAC".into(),
+                    language: Some("en".into()),
+                    codec: "AAC".into(),
+                    selected: true,
+                    kind: TrackKind::Audio,
+                    width: 0,
+                    height: 0,
+                    channels: 6,
+                    sample_rate: 48000,
+                },
+                TrackInfo {
+                    id: "a1".into(),
+                    name: "Director Commentary · Stereo".into(),
+                    language: Some("en".into()),
+                    codec: "AAC".into(),
+                    selected: false,
+                    kind: TrackKind::Audio,
+                    width: 0,
+                    height: 0,
+                    channels: 2,
+                    sample_rate: 48000,
+                },
+            ];
+            self.subtitle_tracks = vec![
+                TrackInfo {
+                    id: "s0".into(),
+                    name: "English [SRT]".into(),
+                    language: Some("en".into()),
+                    codec: "SRT".into(),
+                    selected: true,
+                    kind: TrackKind::Subtitle,
+                    width: 0,
+                    height: 0,
+                    channels: 0,
+                    sample_rate: 0,
+                },
+                TrackInfo {
+                    id: "s1".into(),
+                    name: "Spanish [SRT]".into(),
+                    language: Some("es".into()),
+                    codec: "SRT".into(),
+                    selected: false,
+                    kind: TrackKind::Subtitle,
+                    width: 0,
+                    height: 0,
+                    channels: 0,
+                    sample_rate: 0,
+                },
+                TrackInfo {
+                    id: "s2".into(),
+                    name: "French [SRT]".into(),
+                    language: Some("fr".into()),
+                    codec: "SRT".into(),
+                    selected: false,
+                    kind: TrackKind::Subtitle,
+                    width: 0,
+                    height: 0,
+                    channels: 0,
+                    sample_rate: 0,
+                },
+            ];
+            self.media_meta = MediaMeta {
+                title: "Big Buck Bunny (Blender Foundation)".into(),
+                artist: "Blender Foundation".into(),
+                album: "Open Movies".into(),
+                video_codec: "H.264 / VideoToolbox".into(),
+                audio_codec: "AAC 5.1".into(),
+                resolution: "1920×1080".into(),
+                sample_rate: "48.0 kHz · 6 ch".into(),
+            };
+            self.queue = vec![
+                QueueItem {
+                    id: 1,
+                    path: "/demo/Open Movies/Big_Buck_Bunny_1080p.mp4".into(),
+                    source: MediaSource::File(PathBuf::from(
+                        "/demo/Open Movies/Big_Buck_Bunny_1080p.mp4",
+                    )),
+                    title: "Big_Buck_Bunny_1080p.mp4".into(),
+                    folder_name: "Open Movies".into(),
+                    duration_label: "09:56".into(),
+                    is_audio: false,
+                },
+                QueueItem {
+                    id: 2,
+                    path: "/demo/Open Movies/Sintel_4K_HDR.mkv".into(),
+                    source: MediaSource::File(PathBuf::from(
+                        "/demo/Open Movies/Sintel_4K_HDR.mkv",
+                    )),
+                    title: "Sintel_4K_HDR.mkv".into(),
+                    folder_name: "Open Movies".into(),
+                    duration_label: "14:48".into(),
+                    is_audio: false,
+                },
+                QueueItem {
+                    id: 3,
+                    path: "/demo/Open Movies/Tears_of_Steel_4K.mkv".into(),
+                    source: MediaSource::File(PathBuf::from(
+                        "/demo/Open Movies/Tears_of_Steel_4K.mkv",
+                    )),
+                    title: "Tears_of_Steel_4K.mkv".into(),
+                    folder_name: "Open Movies".into(),
+                    duration_label: "12:14".into(),
+                    is_audio: false,
+                },
+                QueueItem {
+                    id: 4,
+                    path: "/demo/Public Domain/NASA_Earth_from_Orbit_4K.mp4".into(),
+                    source: MediaSource::File(PathBuf::from(
+                        "/demo/Public Domain/NASA_Earth_from_Orbit_4K.mp4",
+                    )),
+                    title: "NASA_Earth_from_Orbit_4K.mp4".into(),
+                    folder_name: "Public Domain".into(),
+                    duration_label: "06:18".into(),
+                    is_audio: false,
+                },
+            ];
+            self.store.recent = vec![
+                ResumeEntry {
+                    path: "/demo/Open Movies/Big_Buck_Bunny_1080p.mp4".into(),
+                    title: "Big_Buck_Bunny_1080p.mp4".into(),
+                    folder_name: "Open Movies".into(),
+                    position_ms: 62_000,
+                    duration_ms: 596_000,
+                    is_audio: false,
+                    last_played_epoch: 1_760_200_000,
+                },
+                ResumeEntry {
+                    path: "/demo/Open Movies/Sintel_4K_HDR.mkv".into(),
+                    title: "Sintel_4K_HDR.mkv".into(),
+                    folder_name: "Open Movies".into(),
+                    position_ms: 284_000,
+                    duration_ms: 888_000,
+                    is_audio: false,
+                    last_played_epoch: 1_760_190_000,
+                },
+                ResumeEntry {
+                    path: "/demo/Public Domain/NASA_Earth_from_Orbit_4K.mp4".into(),
+                    title: "NASA_Earth_from_Orbit_4K.mp4".into(),
+                    folder_name: "Public Domain".into(),
+                    position_ms: 145_000,
+                    duration_ms: 378_000,
+                    is_audio: false,
+                    last_played_epoch: 1_760_180_000,
+                },
+                ResumeEntry {
+                    path: "/demo/Open Audio/Moonlight_Sonata_FLAC.flac".into(),
+                    title: "Moonlight_Sonata_FLAC.flac".into(),
+                    folder_name: "Open Audio".into(),
+                    position_ms: 112_000,
+                    duration_ms: 340_000,
+                    is_audio: true,
+                    last_played_epoch: 1_760_170_000,
+                },
+            ];
+            self.store.resume_map.clear();
+            for r in &self.store.recent {
+                self.store.resume_map.insert(r.path.clone(), r.clone());
+            }
+            self.library_items = vec![
+                crate::library::LibraryItem {
+                    path: "/demo/Open Movies/Big_Buck_Bunny_1080p.mp4".into(),
+                    file_path: None,
+                    title: "Big_Buck_Bunny_1080p.mp4".into(),
+                    folder_name: "Open Movies".into(),
+                    folder_path: None,
+                    kind: crate::library::MediaKind::Video,
+                    size_bytes: 342_000_000,
+                    modified_epoch: 1_760_200_000,
+                    duration_label: "09:56".into(),
+                },
+                crate::library::LibraryItem {
+                    path: "/demo/Open Movies/Sintel_4K_HDR.mkv".into(),
+                    file_path: None,
+                    title: "Sintel_4K_HDR.mkv".into(),
+                    folder_name: "Open Movies".into(),
+                    folder_path: None,
+                    kind: crate::library::MediaKind::Video,
+                    size_bytes: 1_240_000_000,
+                    modified_epoch: 1_760_190_000,
+                    duration_label: "14:48".into(),
+                },
+                crate::library::LibraryItem {
+                    path: "/demo/Open Movies/Tears_of_Steel_4K.mkv".into(),
+                    file_path: None,
+                    title: "Tears_of_Steel_4K.mkv".into(),
+                    folder_name: "Open Movies".into(),
+                    folder_path: None,
+                    kind: crate::library::MediaKind::Video,
+                    size_bytes: 1_580_000_000,
+                    modified_epoch: 1_760_185_000,
+                    duration_label: "12:14".into(),
+                },
+                crate::library::LibraryItem {
+                    path: "/demo/Public Domain/NASA_Earth_from_Orbit_4K.mp4".into(),
+                    file_path: None,
+                    title: "NASA_Earth_from_Orbit_4K.mp4".into(),
+                    folder_name: "Public Domain".into(),
+                    folder_path: None,
+                    kind: crate::library::MediaKind::Video,
+                    size_bytes: 612_000_000,
+                    modified_epoch: 1_760_180_000,
+                    duration_label: "06:18".into(),
+                },
+                crate::library::LibraryItem {
+                    path: "/demo/Open Audio/Moonlight_Sonata_FLAC.flac".into(),
+                    file_path: None,
+                    title: "Moonlight_Sonata_FLAC.flac".into(),
+                    folder_name: "Open Audio".into(),
+                    folder_path: None,
+                    kind: crate::library::MediaKind::Audio,
+                    size_bytes: 42_000_000,
+                    modified_epoch: 1_760_170_000,
+                    duration_label: "05:40".into(),
+                },
+            ];
+            self.next_queue_id = 5;
+        }
     }
 
     pub fn tokens(&self, system_dark: bool) -> VlcTokens {
@@ -1161,8 +1419,13 @@ impl AppState {
                     runtime_dir,
                     ..
                 } => {
-                    self.vlc_version = vlc_version;
-                    self.vlc_runtime_dir = runtime_dir;
+                    if self.demo_reel.is_some() {
+                        self.vlc_version = "4.0.0-dev".into();
+                        self.vlc_runtime_dir = "Ansuz.app/Contents/Resources/vlc".into();
+                    } else {
+                        self.vlc_version = vlc_version;
+                        self.vlc_runtime_dir = runtime_dir;
+                    }
                 }
                 EngineEvent::StatusChanged(status) => {
                     self.status = status;

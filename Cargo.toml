@@ -3,6 +3,7 @@ name = "ansuz"
 version = "0.2.1"
 edition = "2024"
 description = "Ansuz (ᚨ) — macOS GPU-rendered media player built with Rune on a bundled libVLC 4.0 engine"
+license = "Unlicense"
 
 [features]
 default = []

@@ -13,3 +13,8 @@ shared under CC BY 4.0 (https://www.figma.com/community/file/1691465999134370980
 
 ## UI Framework
 Built with Rune (`anomalyco/rune`, https://github.com/anomalyco/rune).
+
+## README Demo Footage
+Feature demonstration clips in `docs/demos/` use footage from **Big Buck Bunny**
+(© copyright 2008, Blender Foundation / https://www.bigbuckbunny.org),
+licensed under the Creative Commons Attribution 3.0 Unported License (CC BY 3.0).

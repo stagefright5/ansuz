@@ -54,11 +54,68 @@ pub fn player_view(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, layer: &mut V
         if s.video_rotate_deg != 0 {
             surface_box = surface_box.rotate((s.video_rotate_deg as f32).to_radians());
         }
-        el().w_full()
+        let mut container = el()
+            .w_full()
             .h_full()
             .fill(Color::srgb(0x050506))
             .clip_soft(0.0)
-            .child(surface_box)
+            .child(surface_box);
+
+        // Live styled subtitle preview ONLY during headless demo reel captures (`ANSUZ_DEMO_BGRA_PATH`).
+        if s.demo_reel.is_some() {
+            if let Some(active_sub) = s.subtitle_tracks.iter().find(|st| st.selected) {
+                let sample_line = match active_sub.language.as_deref() {
+                    Some("es") => "Un amanecer radiante en el prado de primavera…",
+                    Some("fr") => "Un matin lumineux dans la prairie ensoleillée…",
+                    _ => "A bright morning in the sunlit spring meadow…",
+                };
+                let rgb = crate::persistence::subtitle_color_rgb(&s.settings.subtitle_color);
+                let base_sz = if has_sidebars { 13.5 } else { 17.5 };
+                let font_sz = (base_sz * s.sub_scale).clamp(11.0, 32.0);
+                let weight = if s.settings.subtitle_bold { 700.0 } else { 500.0 };
+                let bg_alpha = if s.settings.subtitle_bg_opacity > 0 {
+                    (s.settings.subtitle_bg_opacity as f32 / 100.0).clamp(0.15, 0.92)
+                } else {
+                    0.42
+                };
+                let outline_border = match s.settings.subtitle_outline_thickness.as_str() {
+                    "None" => 0.0,
+                    "Thin" => 1.0,
+                    "Thick" => 2.0,
+                    _ => 1.2,
+                };
+                container = container.child(
+                    el().absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .inert()
+                        .pb(74.0)
+                        .child(
+                            col()
+                                .w_full()
+                                .h_full()
+                                .justify_end()
+                                .items_center()
+                                .child(
+                                    el().px(14.0)
+                                        .py(6.0)
+                                        .radius(6.0)
+                                        .fill(Color::srgba_u8(0, 0, 0, (bg_alpha * 255.0) as u8))
+                                        .border(
+                                            outline_border,
+                                            Color::srgba_u8(0, 0, 0, 184),
+                                        )
+                                        .child(
+                                            text(sample_line)
+                                                .font(TextStyle::new(font_sz, weight))
+                                                .color(Color::srgb(rgb)),
+                                        ),
+                                ),
+                        ),
+                );
+            }
+        }
+        container
     };
 
     // Transparent interaction overlay capturing click / double-click / right-click / scroll-wheel / pointer-move

@@ -39,9 +39,11 @@ fn setup(s: &mut AppState, wake: Waker) {
     s.engine.set_waker(wake);
 }
 
-fn poll(s: &mut AppState, _dt: f64, tx: &mut rune::Tx) -> bool {
+fn poll(s: &mut AppState, dt: f64, tx: &mut rune::Tx) -> bool {
     s.sync_window_metadata(tx);
-    s.poll_engine()
+    let demo_moved = s.advance_demo_reel(dt);
+    let engine_changed = s.poll_engine();
+    demo_moved || engine_changed
 }
 
 fn default_state() -> AppState {
