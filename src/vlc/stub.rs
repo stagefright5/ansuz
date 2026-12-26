@@ -295,6 +295,21 @@ pub fn spawn_stub_engine_with_error(
                     EngineCommand::SetRate(r) => {
                         let _ = event_tx.send(EngineEvent::RateChanged(r.clamp(0.25, 4.0)));
                     }
+                    EngineCommand::SetAudioDevice(dev_id) => {
+                        let _ = event_tx.send(EngineEvent::AudioDevicesUpdated {
+                            devices: vec![
+                                AudioDevice {
+                                    id: "macbook-speakers".into(),
+                                    description: "MacBook Pro Speakers".into(),
+                                },
+                                AudioDevice {
+                                    id: "airpods-pro".into(),
+                                    description: "AirPods Pro".into(),
+                                },
+                            ],
+                            active_id: Some(dev_id),
+                        });
+                    }
                     _ => {}
                 }
                 if let Some(w) = &waker {

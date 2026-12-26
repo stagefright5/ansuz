@@ -405,7 +405,7 @@ fn audio_tab(s: &AppState, t: &VlcTokens) -> El {
 
     let eq_toggle = inline_switch("Enable Equalizer", s.eq_enabled, t).on_press(|s: &mut AppState| {
         s.eq_enabled = !s.eq_enabled;
-        s.sync_equalizer();
+        s.save_equalizer();
     });
 
     let preamp_norm = ((s.eq_preamp + 20.0) / 40.0).clamp(0.0, 1.0);
@@ -422,7 +422,7 @@ fn audio_tab(s: &AppState, t: &VlcTokens) -> El {
             s.eq_preamp = ((f * 40.0 - 20.0) * 2.0).round() / 2.0;
             s.eq_enabled = true;
             s.eq_preset = "Custom".into();
-            s.sync_equalizer();
+            s.save_equalizer();
         },
     );
 
@@ -446,7 +446,7 @@ fn audio_tab(s: &AppState, t: &VlcTokens) -> El {
                     s.eq_bands[idx] = ((y_frac * 40.0 - 20.0) * 2.0).round() / 2.0;
                     s.eq_enabled = true;
                     s.eq_preset = "Custom".into();
-                    s.sync_equalizer();
+                    s.save_equalizer();
                 })
                 .child(
                     el().w(14.0)
@@ -708,12 +708,7 @@ fn playback_tab(s: &AppState, t: &VlcTokens) -> El {
                 t,
             )
             .on_press(|s: &mut AppState| {
-                s.ab_loop_a = Some(s.time_ms);
-                if let (Some(a), Some(b)) = (s.ab_loop_a, s.ab_loop_b) {
-                    if b > a {
-                        s.engine.send(EngineCommand::SetAbLoop(Some((a, b))));
-                    }
-                }
+                s.set_ab_loop_a();
             }),
         )
         .child(
@@ -726,18 +721,11 @@ fn playback_tab(s: &AppState, t: &VlcTokens) -> El {
                 t,
             )
             .on_press(|s: &mut AppState| {
-                s.ab_loop_b = Some(s.time_ms);
-                if let (Some(a), Some(b)) = (s.ab_loop_a, s.ab_loop_b) {
-                    if b > a {
-                        s.engine.send(EngineCommand::SetAbLoop(Some((a, b))));
-                    }
-                }
+                s.set_ab_loop_b();
             }),
         )
         .child(chip_btn("Clear", false, t).on_press(|s: &mut AppState| {
-            s.ab_loop_a = None;
-            s.ab_loop_b = None;
-            s.engine.send(EngineCommand::SetAbLoop(None));
+            s.clear_ab_loop();
         }));
 
     let frame_row = row()

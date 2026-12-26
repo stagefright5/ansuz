@@ -3887,33 +3887,11 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
             s.seek_ms(0);
             s.show_osd("Seek to Start (0:00)", None);
         }
-        PaletteAction::SetRepeat(mode) => {
-            s.repeat = mode;
-            s.show_osd(mode.label(), None);
-        }
-        PaletteAction::SetShuffle(on) => {
-            s.shuffle = on;
-            s.show_osd(if on { "Shuffle: On" } else { "Shuffle: Off" }, None);
-        }
-        PaletteAction::SetAbLoopA => {
-            s.ab_loop_a = Some(s.time_ms);
-            s.ab_loop_b = None;
-            s.show_osd("A–B Loop: Point A Set", None);
-        }
-        PaletteAction::SetAbLoopB => {
-            let a = s.ab_loop_a.unwrap_or(0);
-            let b = s.time_ms.max(a + 500);
-            s.ab_loop_a = Some(a);
-            s.ab_loop_b = Some(b);
-            s.engine.send(EngineCommand::SetAbLoop(Some((a, b))));
-            s.show_osd("A–B Loop Active", None);
-        }
-        PaletteAction::ClearAbLoop => {
-            s.ab_loop_a = None;
-            s.ab_loop_b = None;
-            s.engine.send(EngineCommand::SetAbLoop(None));
-            s.show_osd("A–B Loop Cleared", None);
-        }
+        PaletteAction::SetRepeat(mode) => s.set_repeat_mode(mode),
+        PaletteAction::SetShuffle(on) => s.set_shuffle(on),
+        PaletteAction::SetAbLoopA => s.set_ab_loop_a(),
+        PaletteAction::SetAbLoopB => s.set_ab_loop_b(),
+        PaletteAction::ClearAbLoop => s.clear_ab_loop(),
         PaletteAction::SetSleepTimer(mins) => {
             s.sleep_timer_mins = mins;
             s.sleep_timer_end = mins.map(|m| Instant::now() + Duration::from_secs(m as u64 * 60));
@@ -3982,7 +3960,7 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
         PaletteAction::SetAudioDelayMs(ms) => s.set_audio_delay_ms(ms, None),
         PaletteAction::ToggleEqualizer => {
             s.eq_enabled = !s.eq_enabled;
-            s.sync_equalizer();
+            s.save_equalizer();
             s.show_osd(format!("Equalizer: {}", on_off(s.eq_enabled)), None);
         }
         PaletteAction::ApplyEqPreset(name) => {
@@ -4285,14 +4263,8 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
             s.queue_index = None;
             s.show_osd("Queue Cleared", None);
         }
-        PaletteAction::CycleRepeatMode => {
-            s.repeat = s.repeat.next();
-            s.show_osd(s.repeat.label(), None);
-        }
-        PaletteAction::ToggleShuffle => {
-            s.shuffle = !s.shuffle;
-            s.show_osd(if s.shuffle { "Shuffle: On" } else { "Shuffle: Off" }, None);
-        }
+        PaletteAction::CycleRepeatMode => s.cycle_repeat_mode(),
+        PaletteAction::ToggleShuffle => s.toggle_shuffle(),
         PaletteAction::PlaySavedStream(name, url) => s.open_stream(name, url, false),
         PaletteAction::DeleteSavedStream(id) => {
             s.store.network_streams.retain(|st| st.id != id);
@@ -4376,7 +4348,7 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
         PaletteAction::SetEqPreamp(db) => {
             s.eq_enabled = true;
             s.eq_preamp = db.clamp(-20.0, 20.0);
-            s.sync_equalizer();
+            s.save_equalizer();
             s.show_osd(format!("EQ Preamp: {:+.1} dB", s.eq_preamp), None);
         }
         PaletteAction::ResetEqualizer => {

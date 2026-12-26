@@ -177,6 +177,8 @@ pub struct AppSettings {
     pub default_playback_speed: f32,
     pub resume_prompt_enabled: bool,
     pub pause_on_minimize: bool,
+    pub repeat_mode: String,
+    pub shuffle: bool,
 
     // Media -> Video
     pub hardware_decoding: String,
@@ -242,6 +244,8 @@ impl Default for AppSettings {
             default_playback_speed: 1.0,
             resume_prompt_enabled: true,
             pause_on_minimize: false,
+            repeat_mode: "Off".into(),
+            shuffle: false,
 
             hardware_decoding: "Automatic (VideoToolbox)".into(),
             deinterlace: "Auto".into(),
@@ -352,13 +356,45 @@ impl SubtitleAppearance {
     }
 }
 
-/// Per-video persisted playback preferences (tracks, subtitle appearance, sync, framing).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EqualizerPrefs {
+    pub enabled: bool,
+    pub preset: String,
+    pub preamp: f32,
+    pub bands: [f32; 10],
+}
+
+impl Default for EqualizerPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: "Flat".into(),
+            preamp: 0.0,
+            bands: [0.0; 10],
+        }
+    }
+}
+
+/// Per-video persisted playback preferences (every track, audio, subtitle, EQ, loop & video setting).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MediaPrefs {
+    pub video_pref_set: bool,
+    pub video_disabled: bool,
+    pub video_track_id: Option<String>,
+    pub video_track_name: Option<String>,
+    pub video_track_index: Option<usize>,
+
+    pub audio_pref_set: bool,
+    pub audio_disabled: bool,
     pub audio_track_id: Option<String>,
     pub audio_track_name: Option<String>,
     pub audio_track_index: Option<usize>,
+    pub audio_device_id: Option<String>,
+    pub volume: Option<i32>,
+    pub muted: Option<bool>,
+    pub equalizer: Option<EqualizerPrefs>,
 
     pub subtitle_pref_set: bool,
     pub subtitle_disabled: bool,
@@ -377,6 +413,8 @@ pub struct MediaPrefs {
     pub audio_delay_ms: i64,
 
     pub rate: Option<f32>,
+    pub ab_loop_a: Option<i64>,
+    pub ab_loop_b: Option<i64>,
     pub aspect_ratio: Option<String>,
     pub crop_ratio: Option<String>,
     pub video_fit: Option<String>,

@@ -12,8 +12,8 @@ use crate::library::{
 use crate::persistence::{
     canonical_media_key, format_subtitle_size_label, is_audio_file, is_subtitle_file,
     load_library_store, load_settings, now_epoch_secs, save_library_store, save_settings,
-    AppSettings, MediaPrefs, PersistedLibrary, ResumeEntry, SavedPlaylist, SavedStream,
-    SubtitleAppearance,
+    AppSettings, EqualizerPrefs, MediaPrefs, PersistedLibrary, ResumeEntry, SavedPlaylist,
+    SavedStream, SubtitleAppearance,
 };
 use crate::theme::{ThemeMode, VlcTokens};
 use crate::vlc::{
@@ -209,6 +209,22 @@ impl RepeatMode {
             Self::One => "Repeat: One",
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::All => "All",
+            Self::One => "One",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "All" => Self::All,
+            "One" => Self::One,
+            _ => Self::Off,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -283,10 +299,23 @@ impl VideoFitMode {
 pub struct PendingMediaRestore {
     pub path: String,
     pub opened_at: Instant,
+
+    pub video_pref_set: bool,
+    pub video_disabled: bool,
+    pub video_track_id: Option<String>,
+    pub video_track_name: Option<String>,
+    pub video_track_index: Option<usize>,
+    pub video_applied: bool,
+
+    pub audio_pref_set: bool,
+    pub audio_disabled: bool,
     pub audio_track_id: Option<String>,
     pub audio_track_name: Option<String>,
     pub audio_track_index: Option<usize>,
     pub audio_applied: bool,
+
+    pub audio_device_id: Option<String>,
+    pub audio_device_applied: bool,
 
     pub subtitle_pref_set: bool,
     pub subtitle_disabled: bool,
@@ -587,6 +616,8 @@ impl AppState {
         let accent_init = settings.accent_hex.clone();
         let default_vol = settings.default_volume;
         let initial_sub_scale = settings.subtitle_scale.clamp(0.4, 3.0);
+        let initial_repeat = RepeatMode::from_str(&settings.repeat_mode);
+        let initial_shuffle = settings.shuffle;
         let global_subtitle_defaults = SubtitleAppearance::from_settings(&settings);
         let view_mode = if settings.open_on_home {
             ViewMode::Home
@@ -682,8 +713,8 @@ impl AppState {
 
             queue: Vec::new(),
             queue_index: None,
-            shuffle: false,
-            repeat: RepeatMode::Off,
+            shuffle: initial_shuffle,
+            repeat: initial_repeat,
             next_queue_id: 1,
 
             library_section: LibrarySection::Home,
@@ -1177,6 +1208,7 @@ impl AppState {
                 EngineEvent::AudioDevicesUpdated { devices, active_id } => {
                     self.audio_devices = devices;
                     self.active_audio_device = active_id;
+                    self.apply_pending_restore_on_audio_devices();
                 }
                 EngineEvent::VideoDimensionsChanged { width, height } => {
                     self.video_width = width;
@@ -1273,10 +1305,20 @@ impl AppState {
         let mut pending = PendingMediaRestore {
             path: path.to_string(),
             opened_at: Instant::now(),
+            video_pref_set: false,
+            video_disabled: false,
+            video_track_id: None,
+            video_track_name: None,
+            video_track_index: None,
+            video_applied: true,
+            audio_pref_set: false,
+            audio_disabled: false,
             audio_track_id: None,
             audio_track_name: None,
             audio_track_index: None,
             audio_applied: true,
+            audio_device_id: None,
+            audio_device_applied: true,
             subtitle_pref_set: false,
             subtitle_disabled: false,
             subtitle_track_id: None,
@@ -1287,14 +1329,33 @@ impl AppState {
             post_play_params_applied: false,
         };
         if let Some(p) = prefs {
-            if p.audio_track_id.is_some()
+            if p.video_pref_set
+                || p.video_track_id.is_some()
+                || p.video_track_name.is_some()
+                || p.video_track_index.is_some()
+            {
+                pending.video_pref_set = true;
+                pending.video_disabled = p.video_disabled;
+                pending.video_track_id = p.video_track_id.clone();
+                pending.video_track_name = p.video_track_name.clone();
+                pending.video_track_index = p.video_track_index;
+                pending.video_applied = false;
+            }
+            if p.audio_pref_set
+                || p.audio_track_id.is_some()
                 || p.audio_track_name.is_some()
                 || p.audio_track_index.is_some()
             {
+                pending.audio_pref_set = true;
+                pending.audio_disabled = p.audio_disabled;
                 pending.audio_track_id = p.audio_track_id.clone();
                 pending.audio_track_name = p.audio_track_name.clone();
                 pending.audio_track_index = p.audio_track_index;
                 pending.audio_applied = false;
+            }
+            if let Some(dev_id) = &p.audio_device_id {
+                pending.audio_device_id = Some(dev_id.clone());
+                pending.audio_device_applied = false;
             }
             if p.subtitle_pref_set {
                 pending.subtitle_pref_set = true;
@@ -1320,15 +1381,15 @@ impl AppState {
             .send(EngineCommand::SetSubDelayMs(self.sub_delay_ms));
         self.engine
             .send(EngineCommand::SetAudioDelayMs(self.audio_delay_ms));
-        if self.volume != 100 {
-            self.engine.send(EngineCommand::SetVolume(self.volume));
-        }
-        if self.muted {
-            self.engine.send(EngineCommand::SetMute(true));
-        }
-        if (self.rate - 1.0).abs() > 0.01 {
-            self.engine.send(EngineCommand::SetRate(self.rate));
-        }
+        self.engine.send(EngineCommand::SetVolume(self.volume));
+        self.engine.send(EngineCommand::SetMute(self.muted));
+        self.engine.send(EngineCommand::SetRate(self.rate));
+        self.sync_equalizer();
+        let ab = match (self.ab_loop_a, self.ab_loop_b) {
+            (Some(a), Some(b)) if b > a => Some((a, b)),
+            _ => None,
+        };
+        self.engine.send(EngineCommand::SetAbLoop(ab));
         let ar = if self.aspect_ratio == "Default" {
             None
         } else {
@@ -1352,6 +1413,26 @@ impl AppState {
         self.sync_video_adjust();
     }
 
+    fn apply_pending_restore_on_audio_devices(&mut self) {
+        let Some(pending) = &mut self.pending_restore else {
+            return;
+        };
+        if pending.audio_device_applied {
+            return;
+        }
+        let Some(target_dev) = pending.audio_device_id.clone() else {
+            pending.audio_device_applied = true;
+            return;
+        };
+        if self.audio_devices.iter().any(|d| d.id == target_dev) {
+            pending.audio_device_applied = true;
+            if self.active_audio_device.as_deref() != Some(target_dev.as_str()) {
+                self.active_audio_device = Some(target_dev.clone());
+                self.engine.send(EngineCommand::SetAudioDevice(target_dev));
+            }
+        }
+    }
+
     fn apply_pending_restore_on_playing(&mut self) {
         let Some(pending) = &mut self.pending_restore else {
             return;
@@ -1366,6 +1447,7 @@ impl AppState {
         if need_params {
             self.apply_media_params_to_engine();
         }
+        self.apply_pending_restore_on_audio_devices();
     }
 
     fn apply_pending_restore_on_tracks(&mut self) {
@@ -1377,39 +1459,99 @@ impl AppState {
         }
         let allow_index_fallback = pending.opened_at.elapsed() >= Duration::from_millis(600);
 
-        // 1. Restore saved Audio track
-        if !pending.audio_applied && !self.audio_tracks.is_empty() {
-            let matched = pending
-                .audio_track_id
-                .as_deref()
-                .and_then(|id| self.audio_tracks.iter().find(|t| t.id == id))
-                .or_else(|| {
-                    pending
-                        .audio_track_name
-                        .as_deref()
-                        .and_then(|name| self.audio_tracks.iter().find(|t| t.name == name))
-                })
-                .or_else(|| {
-                    if pending.audio_track_id.is_none() || allow_index_fallback {
-                        pending
-                            .audio_track_index
-                            .and_then(|idx| self.audio_tracks.get(idx))
-                    } else {
-                        None
+        // 0. Restore saved Video track (or explicit Off)
+        if pending.video_pref_set {
+            if pending.video_disabled {
+                if self.video_tracks.iter().any(|t| t.selected) {
+                    for vt in &mut self.video_tracks {
+                        vt.selected = false;
                     }
-                })
-                .map(|t| (t.id.clone(), t.selected));
+                    self.engine.send(EngineCommand::SelectTrack {
+                        kind: TrackKind::Video,
+                        track_id: None,
+                    });
+                }
+            } else if !pending.video_applied && !self.video_tracks.is_empty() {
+                let matched = pending
+                    .video_track_id
+                    .as_deref()
+                    .and_then(|id| self.video_tracks.iter().find(|t| t.id == id))
+                    .or_else(|| {
+                        pending
+                            .video_track_name
+                            .as_deref()
+                            .and_then(|name| self.video_tracks.iter().find(|t| t.name == name))
+                    })
+                    .or_else(|| {
+                        if pending.video_track_id.is_none() || allow_index_fallback {
+                            pending
+                                .video_track_index
+                                .and_then(|idx| self.video_tracks.get(idx))
+                        } else {
+                            None
+                        }
+                    })
+                    .map(|t| (t.id.clone(), t.selected));
+                if let Some((matched_id, already_selected)) = matched {
+                    pending.video_applied = true;
+                    if !already_selected {
+                        for vt in &mut self.video_tracks {
+                            vt.selected = vt.id == matched_id;
+                        }
+                        self.engine.send(EngineCommand::SelectTrack {
+                            kind: TrackKind::Video,
+                            track_id: Some(matched_id),
+                        });
+                    }
+                }
+            }
+        }
 
-            if let Some((matched_id, already_selected)) = matched {
-                pending.audio_applied = true;
-                if !already_selected {
+        // 1. Restore saved Audio track (or explicit Off)
+        if pending.audio_pref_set {
+            if pending.audio_disabled {
+                if self.audio_tracks.iter().any(|t| t.selected) {
                     for at in &mut self.audio_tracks {
-                        at.selected = at.id == matched_id;
+                        at.selected = false;
                     }
                     self.engine.send(EngineCommand::SelectTrack {
                         kind: TrackKind::Audio,
-                        track_id: Some(matched_id),
+                        track_id: None,
                     });
+                }
+            } else if !pending.audio_applied && !self.audio_tracks.is_empty() {
+                let matched = pending
+                    .audio_track_id
+                    .as_deref()
+                    .and_then(|id| self.audio_tracks.iter().find(|t| t.id == id))
+                    .or_else(|| {
+                        pending
+                            .audio_track_name
+                            .as_deref()
+                            .and_then(|name| self.audio_tracks.iter().find(|t| t.name == name))
+                    })
+                    .or_else(|| {
+                        if pending.audio_track_id.is_none() || allow_index_fallback {
+                            pending
+                                .audio_track_index
+                                .and_then(|idx| self.audio_tracks.get(idx))
+                        } else {
+                            None
+                        }
+                    })
+                    .map(|t| (t.id.clone(), t.selected));
+
+                if let Some((matched_id, already_selected)) = matched {
+                    pending.audio_applied = true;
+                    if !already_selected {
+                        for at in &mut self.audio_tracks {
+                            at.selected = at.id == matched_id;
+                        }
+                        self.engine.send(EngineCommand::SelectTrack {
+                            kind: TrackKind::Audio,
+                            track_id: Some(matched_id),
+                        });
+                    }
                 }
             }
         }
@@ -1558,6 +1700,14 @@ impl AppState {
         self.settings.subtitle_bold = self.global_subtitle_defaults.bold;
         self.sub_delay_ms = 0;
         self.audio_delay_ms = 0;
+        self.volume = self.settings.default_volume;
+        self.muted = false;
+        self.eq_enabled = false;
+        self.eq_preset = "Flat".into();
+        self.eq_preamp = 0.0;
+        self.eq_bands = [0.0; 10];
+        self.ab_loop_a = None;
+        self.ab_loop_b = None;
         self.rate = self.settings.default_playback_speed;
         self.video_flip = VideoFlip::None;
         self.video_rotate_deg = 0;
@@ -1762,6 +1912,33 @@ impl AppState {
 
         self.sub_delay_ms = saved_prefs.as_ref().map(|p| p.sub_delay_ms).unwrap_or(0);
         self.audio_delay_ms = saved_prefs.as_ref().map(|p| p.audio_delay_ms).unwrap_or(0);
+        let max_vol = if self.settings.allow_volume_boost_200 {
+            200
+        } else {
+            100
+        };
+        self.volume = saved_prefs
+            .as_ref()
+            .and_then(|p| p.volume)
+            .unwrap_or(self.settings.default_volume)
+            .clamp(0, max_vol);
+        self.muted = saved_prefs
+            .as_ref()
+            .and_then(|p| p.muted)
+            .unwrap_or(false);
+        if let Some(eq) = saved_prefs.as_ref().and_then(|p| p.equalizer.as_ref()) {
+            self.eq_enabled = eq.enabled;
+            self.eq_preset = eq.preset.clone();
+            self.eq_preamp = eq.preamp.clamp(-20.0, 20.0);
+            self.eq_bands = eq.bands;
+        } else {
+            self.eq_enabled = false;
+            self.eq_preset = "Flat".into();
+            self.eq_preamp = 0.0;
+            self.eq_bands = [0.0; 10];
+        }
+        self.ab_loop_a = saved_prefs.as_ref().and_then(|p| p.ab_loop_a);
+        self.ab_loop_b = saved_prefs.as_ref().and_then(|p| p.ab_loop_b);
         self.rate = saved_prefs
             .as_ref()
             .and_then(|p| p.rate)
@@ -1988,16 +2165,90 @@ impl AppState {
             self.engine.send(EngineCommand::SetMute(false));
         }
         self.engine.send(EngineCommand::SetVolume(self.volume));
+        let v = self.volume;
+        let m = self.muted;
+        self.update_current_media_prefs(|p| {
+            p.volume = Some(v);
+            p.muted = Some(m);
+        });
         self.show_osd(format!("Volume {}%", self.volume), shortcut);
     }
 
     pub fn toggle_mute(&mut self, shortcut: Option<&str>) {
         self.muted = !self.muted;
         self.engine.send(EngineCommand::SetMute(self.muted));
+        let m = self.muted;
+        self.update_current_media_prefs(|p| p.muted = Some(m));
         self.show_osd(
             if self.muted { "Muted" } else { "Unmuted" },
             shortcut,
         );
+    }
+
+    pub fn set_repeat_mode(&mut self, mode: RepeatMode) {
+        self.repeat = mode;
+        self.settings.repeat_mode = mode.as_str().into();
+        self.persist_settings();
+        self.show_osd(mode.label(), None);
+    }
+
+    pub fn cycle_repeat_mode(&mut self) {
+        let next = self.repeat.next();
+        self.set_repeat_mode(next);
+    }
+
+    pub fn set_shuffle(&mut self, on: bool) {
+        self.shuffle = on;
+        self.settings.shuffle = on;
+        self.persist_settings();
+        self.show_osd(if on { "Shuffle: On" } else { "Shuffle: Off" }, None);
+    }
+
+    pub fn toggle_shuffle(&mut self) {
+        self.set_shuffle(!self.shuffle);
+    }
+
+    pub fn set_ab_loop_a(&mut self) {
+        self.ab_loop_a = Some(self.time_ms);
+        if let (Some(a), Some(b)) = (self.ab_loop_a, self.ab_loop_b) {
+            if b > a {
+                self.engine.send(EngineCommand::SetAbLoop(Some((a, b))));
+            } else {
+                self.ab_loop_b = None;
+                self.engine.send(EngineCommand::SetAbLoop(None));
+            }
+        }
+        let a = self.ab_loop_a;
+        let b = self.ab_loop_b;
+        self.update_current_media_prefs(|p| {
+            p.ab_loop_a = a;
+            p.ab_loop_b = b;
+        });
+        self.show_osd("A–B Loop: Point A Set", None);
+    }
+
+    pub fn set_ab_loop_b(&mut self) {
+        let a = self.ab_loop_a.unwrap_or(0);
+        let b = self.time_ms.max(a + 500);
+        self.ab_loop_a = Some(a);
+        self.ab_loop_b = Some(b);
+        self.engine.send(EngineCommand::SetAbLoop(Some((a, b))));
+        self.update_current_media_prefs(|p| {
+            p.ab_loop_a = Some(a);
+            p.ab_loop_b = Some(b);
+        });
+        self.show_osd("A–B Loop Active", None);
+    }
+
+    pub fn clear_ab_loop(&mut self) {
+        self.ab_loop_a = None;
+        self.ab_loop_b = None;
+        self.engine.send(EngineCommand::SetAbLoop(None));
+        self.update_current_media_prefs(|p| {
+            p.ab_loop_a = None;
+            p.ab_loop_b = None;
+        });
+        self.show_osd("A–B Loop Cleared", None);
     }
 
     pub fn set_rate(&mut self, rate: f32, shortcut: Option<&str>) {
@@ -2112,11 +2363,16 @@ impl AppState {
                 chosen_idx = Some(i);
             }
         }
+        let disabled = track_id.is_none();
         if let Some(pending) = &mut self.pending_restore {
+            pending.audio_pref_set = true;
+            pending.audio_disabled = disabled;
             pending.audio_applied = true;
         }
         let saved_id = track_id.clone();
         self.update_current_media_prefs(|p| {
+            p.audio_pref_set = true;
+            p.audio_disabled = disabled;
             p.audio_track_id = saved_id;
             p.audio_track_name = chosen_name;
             p.audio_track_index = chosen_idx;
@@ -2163,12 +2419,30 @@ impl AppState {
 
     pub fn select_video_track(&mut self, track_id: Option<String>) {
         let mut chosen = "Off".to_string();
-        for vt in &mut self.video_tracks {
+        let mut chosen_name: Option<String> = None;
+        let mut chosen_idx: Option<usize> = None;
+        for (i, vt) in self.video_tracks.iter_mut().enumerate() {
             vt.selected = track_id.as_deref() == Some(vt.id.as_str());
             if vt.selected {
                 chosen = vt.name.clone();
+                chosen_name = Some(vt.name.clone());
+                chosen_idx = Some(i);
             }
         }
+        let disabled = track_id.is_none();
+        if let Some(pending) = &mut self.pending_restore {
+            pending.video_pref_set = true;
+            pending.video_disabled = disabled;
+            pending.video_applied = true;
+        }
+        let saved_id = track_id.clone();
+        self.update_current_media_prefs(|p| {
+            p.video_pref_set = true;
+            p.video_disabled = disabled;
+            p.video_track_id = saved_id;
+            p.video_track_name = chosen_name;
+            p.video_track_index = chosen_idx;
+        });
         self.engine.send(EngineCommand::SelectTrack {
             kind: TrackKind::Video,
             track_id,
@@ -2184,6 +2458,11 @@ impl AppState {
             .map(|d| d.description.clone())
             .unwrap_or_else(|| dev_id.clone());
         self.active_audio_device = Some(dev_id.clone());
+        if let Some(pending) = &mut self.pending_restore {
+            pending.audio_device_applied = true;
+        }
+        let saved_dev = dev_id.clone();
+        self.update_current_media_prefs(|p| p.audio_device_id = Some(saved_dev));
         self.engine.send(EngineCommand::SetAudioDevice(dev_id));
         self.show_osd(format!("Audio Device: {label}"), None);
     }
@@ -2203,7 +2482,7 @@ impl AppState {
             self.eq_preset = p.name.into();
             self.eq_preamp = p.preamp;
             self.eq_bands = p.bands;
-            self.sync_equalizer();
+            self.save_equalizer();
         }
     }
 
@@ -2213,6 +2492,17 @@ impl AppState {
             preamp: self.eq_preamp,
             bands: self.eq_bands,
         });
+    }
+
+    pub fn save_equalizer(&mut self) {
+        self.sync_equalizer();
+        let eq = EqualizerPrefs {
+            enabled: self.eq_enabled,
+            preset: self.eq_preset.clone(),
+            preamp: self.eq_preamp,
+            bands: self.eq_bands,
+        };
+        self.update_current_media_prefs(|p| p.equalizer = Some(eq));
     }
 
     pub fn sync_video_adjust(&self) {

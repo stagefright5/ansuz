@@ -43,11 +43,7 @@ pub fn queue_drawer(s: &AppState, t: &VlcTokens) -> El {
                     mini_icon_btn("queue-shuffle", "Shuffle queue", &icons::SHUFFLE, s.shuffle, t)
                         .help("Shuffle Queue")
                         .on_press(|s: &mut AppState| {
-                            s.shuffle = !s.shuffle;
-                            s.show_osd(
-                                if s.shuffle { "Shuffle On" } else { "Shuffle Off" },
-                                None,
-                            );
+                            s.toggle_shuffle();
                         }),
                 )
                 .child(
@@ -60,8 +56,7 @@ pub fn queue_drawer(s: &AppState, t: &VlcTokens) -> El {
                     )
                     .help(s.repeat.label())
                     .on_press(|s: &mut AppState| {
-                        s.repeat = s.repeat.next();
-                        s.show_osd(s.repeat.label(), None);
+                        s.cycle_repeat_mode();
                     }),
                 )
                 .child(

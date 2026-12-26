@@ -901,7 +901,7 @@ mod tests {
         let vid_a = PathBuf::from("/demo/Movies/Dune_Part_Two_4K_HDR.mkv");
         let vid_b = PathBuf::from("/demo/S01/The_Wand_S01E06.mp4");
 
-        // 1. Open Video A and customize Audio track, Sub track, Sub appearance, delays, speed
+        // 1. Open Video A and customize EVERY single per-video & playback setting
         rt.state.open_paths(std::slice::from_ref(&vid_a));
         pump_engine(&mut rt.state, 120);
 
@@ -910,17 +910,46 @@ mod tests {
         rt.state.duration_ms = 9_970_000;
         rt.state.record_resume_progress();
 
+        // Tracks & output device
         rt.state.select_audio_track(Some("a1".into()));
         rt.state.select_subtitle_track(Some("s1".into()));
+        rt.state.select_audio_device("airpods-pro".into());
+        // Volume, EQ, delays, speed, A-B loop
+        rt.state.set_volume(155, None);
+        rt.state.apply_eq_preset("Cinema");
+        rt.state.eq_preamp = 3.5;
+        rt.state.eq_bands[0] = 6.0;
+        rt.state.save_equalizer();
+        rt.state.set_sub_delay_ms(250, None);
+        rt.state.set_audio_delay_ms(-100, None);
+        rt.state.set_rate(1.25, None);
+        rt.state.time_ms = 15_000;
+        rt.state.set_ab_loop_a();
+        rt.state.time_ms = 45_000;
+        rt.state.set_ab_loop_b();
+        // Subtitle appearance
         rt.state.set_subtitle_color("Silver");
         rt.state.set_sub_scale(1.35);
         rt.state.set_subtitle_outline_thickness("Thick");
         rt.state.set_subtitle_bg_opacity(50);
         rt.state.set_subtitle_bold(true);
-        rt.state.set_sub_delay_ms(250, None);
-        rt.state.set_audio_delay_ms(-100, None);
-        rt.state.set_rate(1.25, None);
-        pump_engine(&mut rt.state, 100);
+        // Video framing & picture filters
+        rt.state.set_video_fit(crate::state::VideoFitMode::Fill);
+        rt.state.set_video_flip(crate::state::VideoFlip::Horizontal);
+        rt.state.set_video_rotate_deg(90);
+        rt.state.set_aspect_ratio("21:9");
+        rt.state.set_crop_ratio("16:9");
+        rt.state.video_adjust.enabled = true;
+        rt.state.video_adjust.brightness = 1.2;
+        rt.state.video_adjust.contrast = 1.15;
+        rt.state.video_adjust.saturation = 1.3;
+        rt.state.video_adjust.gamma = 1.1;
+        rt.state.video_adjust.hue = 15.0;
+        rt.state.save_video_adjust();
+        // Global playback modes
+        rt.state.set_repeat_mode(crate::state::RepeatMode::All);
+        rt.state.set_shuffle(true);
+        pump_engine(&mut rt.state, 120);
 
         // Verify persisted JSON round-trips cleanly (simulating quit + relaunch!)
         let settings_json = serde_json::to_string(&rt.state.settings).unwrap();
@@ -929,11 +958,18 @@ mod tests {
         let reloaded_store: crate::persistence::PersistedLibrary =
             serde_json::from_str(&store_json).unwrap();
 
-        // 2. Switch to Video B (brand new, no saved prefs) — Video A's delays must NOT leak!
+        // 2. Switch to Video B (brand new, no saved prefs) — Video A's overrides must NOT leak!
         rt.state.open_paths(std::slice::from_ref(&vid_b));
         pump_engine(&mut rt.state, 120);
         assert_eq!(rt.state.sub_delay_ms, 0);
         assert_eq!(rt.state.audio_delay_ms, 0);
+        assert_eq!(rt.state.volume, 100);
+        assert!(!rt.state.eq_enabled);
+        assert!(rt.state.ab_loop_a.is_none() && rt.state.ab_loop_b.is_none());
+        assert_eq!(rt.state.aspect_ratio, "Default");
+        assert_eq!(rt.state.crop_ratio, "Default");
+        assert_eq!(rt.state.video_rotate_deg, 0);
+        assert!(!rt.state.video_adjust.enabled);
         // Video B inherits the user's updated global subtitle appearance
         assert_eq!(rt.state.settings.subtitle_color, "Silver");
         assert!((rt.state.sub_scale - 1.35).abs() < 0.02);
@@ -942,17 +978,18 @@ mod tests {
         rt.state.set_subtitle_color("Yellow");
         rt.state.set_sub_scale(1.0);
 
-        // 3. Reopen Video A in the SAME session — Video A's exact tracks & Silver 135% must restore!
+        // 3. Reopen Video A in the SAME session — EVERY Video A setting must restore!
         rt.state.open_paths(std::slice::from_ref(&vid_a));
-        pump_engine(&mut rt.state, 150);
-        assert!(
-            rt.state.audio_tracks.iter().any(|t| t.id == "a1" && t.selected),
-            "Video A audio track a1 should be restored on reopen"
-        );
-        assert!(
-            rt.state.subtitle_tracks.iter().any(|t| t.id == "s1" && t.selected),
-            "Video A subtitle track s1 should be restored on reopen"
-        );
+        pump_engine(&mut rt.state, 160);
+        assert!(rt.state.audio_tracks.iter().any(|t| t.id == "a1" && t.selected));
+        assert!(rt.state.subtitle_tracks.iter().any(|t| t.id == "s1" && t.selected));
+        assert_eq!(rt.state.active_audio_device.as_deref(), Some("airpods-pro"));
+        assert_eq!(rt.state.volume, 155);
+        assert!(rt.state.eq_enabled && rt.state.eq_preset == "Cinema");
+        assert!((rt.state.eq_preamp - 3.5).abs() < 0.05);
+        assert!((rt.state.eq_bands[0] - 6.0).abs() < 0.05);
+        assert_eq!(rt.state.ab_loop_a, Some(15_000));
+        assert_eq!(rt.state.ab_loop_b, Some(45_000));
         assert_eq!(rt.state.settings.subtitle_color, "Silver");
         assert!((rt.state.sub_scale - 1.35).abs() < 0.02);
         assert_eq!(rt.state.settings.subtitle_outline_thickness, "Thick");
@@ -961,6 +998,14 @@ mod tests {
         assert_eq!(rt.state.sub_delay_ms, 250);
         assert_eq!(rt.state.audio_delay_ms, -100);
         assert!((rt.state.rate - 1.25).abs() < 0.02);
+        assert_eq!(rt.state.video_fit, crate::state::VideoFitMode::Fill);
+        assert_eq!(rt.state.video_flip, crate::state::VideoFlip::Horizontal);
+        assert_eq!(rt.state.video_rotate_deg, 90);
+        assert_eq!(rt.state.aspect_ratio, "21:9");
+        assert_eq!(rt.state.crop_ratio, "16:9");
+        assert!(rt.state.video_adjust.enabled);
+        assert!((rt.state.video_adjust.brightness - 1.2).abs() < 0.02);
+        assert!((rt.state.video_adjust.hue - 15.0).abs() < 0.1);
         // Resume timestamp must NOT have been clobbered to 0 on reopen!
         assert_eq!(
             rt.state
@@ -974,21 +1019,26 @@ mod tests {
         // 4. Simulate full Quit & Relaunch into a brand-new AppState with reloaded JSON stores
         let mut restarted = AppState::new(true, None, None);
         restarted.settings = reloaded_settings;
+        restarted.repeat = crate::state::RepeatMode::from_str(&restarted.settings.repeat_mode);
+        restarted.shuffle = restarted.settings.shuffle;
         restarted.global_subtitle_defaults =
             crate::persistence::SubtitleAppearance::from_settings(&restarted.settings);
         restarted.sub_scale = restarted.settings.subtitle_scale;
         restarted.store = reloaded_store;
 
+        assert_eq!(restarted.repeat, crate::state::RepeatMode::All);
+        assert!(restarted.shuffle);
+
         restarted.open_paths(std::slice::from_ref(&vid_a));
-        pump_engine(&mut restarted, 150);
-        assert!(
-            restarted.audio_tracks.iter().any(|t| t.id == "a1" && t.selected),
-            "Audio track a1 must be restored after quit & reopen"
-        );
-        assert!(
-            restarted.subtitle_tracks.iter().any(|t| t.id == "s1" && t.selected),
-            "Subtitle track s1 must be restored after quit & reopen"
-        );
+        pump_engine(&mut restarted, 160);
+        assert!(restarted.audio_tracks.iter().any(|t| t.id == "a1" && t.selected));
+        assert!(restarted.subtitle_tracks.iter().any(|t| t.id == "s1" && t.selected));
+        assert_eq!(restarted.active_audio_device.as_deref(), Some("airpods-pro"));
+        assert_eq!(restarted.volume, 155);
+        assert!(restarted.eq_enabled && restarted.eq_preset == "Cinema");
+        assert!((restarted.eq_preamp - 3.5).abs() < 0.05);
+        assert_eq!(restarted.ab_loop_a, Some(15_000));
+        assert_eq!(restarted.ab_loop_b, Some(45_000));
         assert_eq!(restarted.settings.subtitle_color, "Silver");
         assert!((restarted.sub_scale - 1.35).abs() < 0.02);
         assert_eq!(restarted.settings.subtitle_outline_thickness, "Thick");
@@ -996,23 +1046,27 @@ mod tests {
         assert!(restarted.settings.subtitle_bold);
         assert_eq!(restarted.sub_delay_ms, 250);
         assert_eq!(restarted.audio_delay_ms, -100);
+        assert_eq!(restarted.video_fit, crate::state::VideoFitMode::Fill);
+        assert_eq!(restarted.video_flip, crate::state::VideoFlip::Horizontal);
+        assert_eq!(restarted.video_rotate_deg, 90);
+        assert_eq!(restarted.aspect_ratio, "21:9");
+        assert_eq!(restarted.crop_ratio, "16:9");
+        assert!(restarted.video_adjust.enabled);
+        assert!((restarted.video_adjust.contrast - 1.15).abs() < 0.02);
 
-        // 5. Explicit Subtitle OFF must survive stop + replay!
+        // 5. Explicit Subtitle OFF & Video Track OFF must survive stop + replay!
         restarted.select_subtitle_track(None);
+        restarted.select_video_track(None);
         pump_engine(&mut restarted, 100);
         assert!(!restarted.subtitle_tracks.iter().any(|t| t.selected));
+        assert!(!restarted.video_tracks.iter().any(|t| t.selected));
 
         restarted.stop_playback();
         restarted.toggle_play_pause(); // replays from queue
-        pump_engine(&mut restarted, 150);
-        assert!(
-            restarted.audio_tracks.iter().any(|t| t.id == "a1" && t.selected),
-            "Audio track a1 must be preserved on replay"
-        );
-        assert!(
-            !restarted.subtitle_tracks.iter().any(|t| t.selected),
-            "Explicit Subtitle Off must stay Off on replay"
-        );
+        pump_engine(&mut restarted, 160);
+        assert!(restarted.audio_tracks.iter().any(|t| t.id == "a1" && t.selected));
+        assert!(!restarted.subtitle_tracks.iter().any(|t| t.selected));
+        assert!(!restarted.video_tracks.iter().any(|t| t.selected));
 
         // 6. Command Palette "Reset Saved Settings for Current Video" clears media_prefs cleanly
         rt.state.command_palette.open = true;
