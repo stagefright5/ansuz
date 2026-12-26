@@ -234,6 +234,7 @@ pub type FnFree = unsafe extern "C" fn(*mut c_void);
 
 pub type FnMediaNewPath = unsafe extern "C" fn(*const c_char) -> *mut libvlc_media_t;
 pub type FnMediaNewLocation = unsafe extern "C" fn(*const c_char) -> *mut libvlc_media_t;
+pub type FnMediaAddOption = unsafe extern "C" fn(*mut libvlc_media_t, *const c_char);
 pub type FnMediaRelease = unsafe extern "C" fn(*mut libvlc_media_t);
 pub type FnMediaGetDuration = unsafe extern "C" fn(*mut libvlc_media_t) -> libvlc_time_t;
 pub type FnMediaGetMeta = unsafe extern "C" fn(*mut libvlc_media_t, libvlc_meta_t) -> *mut c_char;

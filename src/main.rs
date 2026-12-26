@@ -1,6 +1,7 @@
 mod icons;
 mod library;
 mod macos_icon;
+mod palette;
 mod persistence;
 mod shortcuts;
 mod state;
@@ -156,6 +157,45 @@ fn main() {
                     shown_at: std::time::Instant::now(),
                 });
                 s.show_osd("Volume 115%", Some("↑"));
+            }),
+            ("palette-root-dark", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Player;
+                s.command_palette.open = true;
+                s.command_palette.path.clear();
+                s.command_palette.query = rune::TextEdit::new("");
+                s.command_palette.selected = 0;
+            }),
+            ("palette-subtitle-color", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Player;
+                s.command_palette.open = true;
+                s.command_palette.path = vec![
+                    palette::PaletteNodeId::Subtitle,
+                    palette::PaletteNodeId::SubtitleColor,
+                ];
+                s.command_palette.query = rune::TextEdit::new("sil");
+                s.command_palette.selected = 0;
+            }),
+            ("palette-audio-track", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Home;
+                s.command_palette.open = true;
+                s.command_palette.path = vec![
+                    palette::PaletteNodeId::Audio,
+                    palette::PaletteNodeId::AudioTrack,
+                ];
+                s.command_palette.query = rune::TextEdit::new("");
+                s.command_palette.selected = 1;
+            }),
+            ("palette-light", |s| {
+                s.settings.theme_mode = ThemeMode::Light;
+                s.view_mode = ViewMode::Home;
+                s.settings_open = true;
+                s.command_palette.open = true;
+                s.command_palette.path.clear();
+                s.command_palette.query = rune::TextEdit::new("subtitle color");
+                s.command_palette.selected = 0;
             }),
         ],
         ..AppSpec::new(
@@ -426,6 +466,258 @@ mod tests {
             rt.state.settings.app_icon_style,
             crate::persistence::AppIconStyle::Light
         );
+    }
+
+    #[test]
+    fn command_palette_opens_in_all_screens_and_drills_deep() {
+        use rune::{Key, KeyEvent, Mods, Tx};
+
+        let cmd_shift = Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        };
+        let cmd_shift_p = KeyEvent {
+            key: Key::Command('p'),
+            mods: cmd_shift,
+        };
+        let cmd_shift_upper_p = KeyEvent {
+            key: Key::Command('P'),
+            mods: cmd_shift,
+        };
+
+        // 1. CMD+SHIFT+P opens and toggles Command Palette across EVERY view & modal
+        let mut s = AppState::new(true, None, None);
+        let mut tx = Tx::default();
+        // Player view
+        s.view_mode = ViewMode::Player;
+        assert!(shortcuts::handle_key_capture(&mut s, &cmd_shift_p, &mut tx));
+        assert!(s.command_palette.open);
+        assert!(shortcuts::handle_key_capture(&mut s, &cmd_shift_upper_p, &mut tx));
+        assert!(!s.command_palette.open);
+
+        // Home Library view
+        s.view_mode = ViewMode::Home;
+        assert!(shortcuts::handle_key_capture(&mut s, &cmd_shift_p, &mut tx));
+        assert!(s.command_palette.open);
+        assert!(shortcuts::handle_key_capture(
+            &mut s,
+            &KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default()
+            },
+            &mut tx
+        ));
+        assert!(!s.command_palette.open);
+
+        // Inside Settings modal, Hotkeys modal, Open Stream modal, and Hidden UI
+        for setup in [
+            |st: &mut AppState| st.settings_open = true,
+            |st: &mut AppState| st.hotkeys_open = true,
+            |st: &mut AppState| st.open_stream_open = true,
+            |st: &mut AppState| st.ui_hidden = true,
+        ] {
+            setup(&mut s);
+            assert!(shortcuts::handle_key_capture(&mut s, &cmd_shift_p, &mut tx));
+            assert!(s.command_palette.open);
+            s.close_command_palette();
+            s.settings_open = false;
+            s.hotkeys_open = false;
+            s.open_stream_open = false;
+            s.ui_hidden = false;
+        }
+
+        // 2. Full interactive Rune Runtime test:
+        //    Flow A: Cmd Palette -> "audio track" -> Enter -> "2" -> Enter selects Track #2!
+        let mut rt = headless_rt();
+        // Open Settings and explicitly focus Settings' search box FIRST, then open Command Palette over it!
+        rt.state.settings_open = true;
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        let (sx, sy) = rt
+            .find("settings-search-input")
+            .expect("settings search input mounted");
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(1.5 / 60.0);
+        rt.state.command_palette.open = true;
+        rt.invalidate();
+        rt.frame(2.0 / 60.0);
+        assert!(rt.find("cmd-palette-panel").is_some());
+        assert!(rt.find("cmd-palette-input").is_some());
+
+        // Type "audio track" directly via keyboard events (proving modal focus trap steals focus from Settings!)
+        for ch in "audio track".chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+        }
+        rt.frame(3.0 / 60.0);
+        assert!(
+            rt.state.settings_search.text.is_empty(),
+            "typing in Command Palette must NOT leak into underlying Settings search"
+        );
+        assert_eq!(rt.state.command_palette.query.text, "audio track");
+        let top = palette::visible_entries(&rt.state);
+        assert!(
+            matches!(
+                top.first().map(|e| &e.kind),
+                Some(palette::PaletteKind::Drill(palette::PaletteNodeId::AudioTrack))
+            ),
+            "expected Audio Track drill node at #1, got {:?}",
+            top.first().map(|e| (&e.title, &e.breadcrumb))
+        );
+
+        // Press Enter -> drills into Audio › Audio Track
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(4.0 / 60.0);
+        assert_eq!(
+            rt.state.command_palette.path,
+            vec![
+                palette::PaletteNodeId::Audio,
+                palette::PaletteNodeId::AudioTrack
+            ]
+        );
+        assert!(rt.state.command_palette.query.text.is_empty());
+
+        // Type "2" -> Enter -> selects Audio Track #2 ("Japanese · Stereo FLAC")
+        rt.key(KeyEvent {
+            key: Key::Text("2".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(5.0 / 60.0);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(6.0 / 60.0);
+        assert!(!rt.state.command_palette.open);
+        assert!(!rt.state.audio_tracks[0].selected);
+        assert!(
+            rt.state.audio_tracks[1].selected,
+            "expected audio track #2 to be selected"
+        );
+
+        // 3. Flow B: Cmd Palette -> "subtitle" -> Enter -> "color" -> Enter -> "silver" -> Enter!
+        rt.state.command_palette.open = true;
+        rt.invalidate();
+        rt.frame(7.0 / 60.0);
+        for ch in "subtitle".chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+        }
+        rt.frame(8.0 / 60.0);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(9.0 / 60.0);
+        assert_eq!(
+            rt.state.command_palette.path,
+            vec![palette::PaletteNodeId::Subtitle]
+        );
+
+        for ch in "color".chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+        }
+        rt.frame(10.0 / 60.0);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(11.0 / 60.0);
+        assert_eq!(
+            rt.state.command_palette.path,
+            vec![
+                palette::PaletteNodeId::Subtitle,
+                palette::PaletteNodeId::SubtitleColor
+            ]
+        );
+
+        // Test Backspace pop when query is empty -> back to Subtitle, then drill back into Color
+        rt.key(KeyEvent {
+            key: Key::Backspace,
+            mods: Mods::default(),
+        });
+        rt.frame(12.0 / 60.0);
+        assert_eq!(
+            rt.state.command_palette.path,
+            vec![palette::PaletteNodeId::Subtitle]
+        );
+        for ch in "color".chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+        }
+        rt.frame(13.0 / 60.0);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(14.0 / 60.0);
+
+        // Now type "silver" -> Enter -> applies Silver subtitle color!
+        for ch in "silver".chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+        }
+        rt.frame(15.0 / 60.0);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(16.0 / 60.0);
+        assert!(!rt.state.command_palette.open);
+        assert_eq!(rt.state.settings.subtitle_color, "Silver");
+
+        // 4. Flow C: Direct deep path search ("subtitle > color > gold") applies in one shot!
+        rt.state.command_palette.open = true;
+        rt.invalidate();
+        rt.frame(17.0 / 60.0);
+        for ch in "subtitle > color > gold".chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+        }
+        rt.frame(18.0 / 60.0);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(19.0 / 60.0);
+        assert!(!rt.state.command_palette.open);
+        assert_eq!(rt.state.settings.subtitle_color, "Gold");
+
+        // 5. Flow D: Surfaces any setting from Settings (e.g., "avsamplebuffer" / "auhal", "theme")
+        rt.state.command_palette.open = true;
+        rt.invalidate();
+        rt.frame(20.0 / 60.0);
+        for ch in "auhal".chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+        }
+        rt.frame(21.0 / 60.0);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(22.0 / 60.0);
+        assert_eq!(rt.state.settings.audio_output_module, "auhal");
     }
 
     #[test]

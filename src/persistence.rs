@@ -46,6 +46,86 @@ impl SubtitleAutoDetect {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SubtitleColorPreset {
+    pub name: &'static str,
+    pub hex: &'static str,
+    pub rgb: u32,
+}
+
+pub const SUBTITLE_COLOR_PRESETS: &[SubtitleColorPreset] = &[
+    SubtitleColorPreset {
+        name: "White",
+        hex: "#FFFFFF",
+        rgb: 0xFFFFFF,
+    },
+    SubtitleColorPreset {
+        name: "Silver",
+        hex: "#C0C0C0",
+        rgb: 0xC0C0C0,
+    },
+    SubtitleColorPreset {
+        name: "Yellow",
+        hex: "#FFFF00",
+        rgb: 0xFFFF00,
+    },
+    SubtitleColorPreset {
+        name: "Gold",
+        hex: "#FFD700",
+        rgb: 0xFFD700,
+    },
+    SubtitleColorPreset {
+        name: "Cyan",
+        hex: "#00FFFF",
+        rgb: 0x00FFFF,
+    },
+    SubtitleColorPreset {
+        name: "Lime",
+        hex: "#00FF00",
+        rgb: 0x00FF00,
+    },
+    SubtitleColorPreset {
+        name: "Amber",
+        hex: "#FF8800",
+        rgb: 0xFF8800,
+    },
+    SubtitleColorPreset {
+        name: "Gray",
+        hex: "#888888",
+        rgb: 0x888888,
+    },
+    SubtitleColorPreset {
+        name: "Black",
+        hex: "#000000",
+        rgb: 0x000000,
+    },
+];
+
+pub fn subtitle_color_rgb(name: &str) -> u32 {
+    if let Some(p) = SUBTITLE_COLOR_PRESETS
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(name) || p.hex.eq_ignore_ascii_case(name))
+    {
+        return p.rgb;
+    }
+    let hex = name.trim().trim_start_matches('#');
+    if hex.len() == 6 {
+        if let Ok(v) = u32::from_str_radix(hex, 16) {
+            return v & 0xFFFFFF;
+        }
+    }
+    0xFFFFFF
+}
+
+pub fn subtitle_outline_px(label: &str) -> i32 {
+    match label {
+        "None" => 0,
+        "Thin" => 2,
+        "Thick" => 6,
+        _ => 4,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppIconStyle {
     #[default]
@@ -113,7 +193,11 @@ pub struct AppSettings {
     pub subtitle_auto_detect: SubtitleAutoDetect,
     pub default_subtitle_lang: String,
     pub subtitle_font_size: String,
+    pub subtitle_color: String,
     pub subtitle_outline: bool,
+    pub subtitle_outline_thickness: String,
+    pub subtitle_bg_opacity: i32,
+    pub subtitle_bold: bool,
 
     // Media -> Library
     pub auto_scan_folders: bool,
@@ -170,7 +254,11 @@ impl Default for AppSettings {
             subtitle_auto_detect: SubtitleAutoDetect::ContainsMovieName,
             default_subtitle_lang: "English".into(),
             subtitle_font_size: "Medium (100%)".into(),
+            subtitle_color: "White".into(),
             subtitle_outline: true,
+            subtitle_outline_thickness: "Normal".into(),
+            subtitle_bg_opacity: 0,
+            subtitle_bold: false,
 
             auto_scan_folders: true,
             hide_watched_by_default: false,

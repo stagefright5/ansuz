@@ -6,6 +6,7 @@ use rune::{
 
 use crate::icons;
 use crate::library::format_time_ms;
+use crate::persistence::SUBTITLE_COLOR_PRESETS;
 use crate::state::{
     AppState, InspectorTab, VideoFitMode, VideoFlip, EQ_BAND_LABELS, FRIENDLY_EQ_PRESETS,
 };
@@ -193,6 +194,25 @@ fn subtitles_tab(s: &AppState, t: &VlcTokens) -> El {
             },
         ));
 
+    let mut sub_color_row = row().w_full().gap(5.0).items_center();
+    for preset in SUBTITLE_COLOR_PRESETS {
+        let name = preset.name;
+        let on = s.settings.subtitle_color.eq_ignore_ascii_case(name);
+        sub_color_row = sub_color_row.child(
+            el().key(format!("insp-sub-color-{}", name.to_ascii_lowercase()))
+                .role("button")
+                .label(format!("Subtitle color {name}"))
+                .focusable(true)
+                .size(20.0, 20.0)
+                .radius(t.r_sm)
+                .fill(Color::srgb(preset.rgb))
+                .border(if on { 2.0 } else { 1.0 }, if on { t.accent } else { t.border })
+                .cursor(Cursor::Pointer)
+                .help(name)
+                .on_press(move |s: &mut AppState| s.set_subtitle_color(name)),
+        );
+    }
+
     let lang_pills = row().w_full().gap(4.0).children(
         ["English", "Japanese", "Spanish", "Off"]
             .into_iter()
@@ -245,6 +265,23 @@ fn subtitles_tab(s: &AppState, t: &VlcTokens) -> El {
                 .gap(10.0)
                 .child(scale_slider)
                 .child(size_presets)
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            text("Color")
+                                .font(TextStyle::new(11.5, 500.0))
+                                .color(t.text_secondary),
+                        )
+                        .child(
+                            text(s.settings.subtitle_color.clone())
+                                .font(TextStyle::new(11.0, 500.0))
+                                .color(t.text_muted),
+                        ),
+                )
+                .child(sub_color_row)
                 .child(
                     text("Preferred Language")
                         .font(TextStyle::new(11.5, 500.0))

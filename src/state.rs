@@ -157,7 +157,7 @@ impl SettingsCategory {
                 "audio output module avsamplebuffer auhal coreaudio spatial airpods volume boost 200% cone time stretch pitch startup"
             }
             Self::Subtitles => {
-                "subtitles auto-detect precision fuzziness language srt ass outline font size"
+                "subtitles auto-detect precision fuzziness language srt ass outline font size color silver white yellow gold cyan bold background opacity"
             }
             Self::Library => {
                 "library folders watched pin scan startup directory media"
@@ -355,6 +355,7 @@ pub struct AppState {
     pub playlist_name_input: TextEdit,
     pub active_popover: Option<QuickPopover>,
     pub context_menu: Option<ContextMenuPos>,
+    pub command_palette: crate::palette::CommandPaletteState,
     pub ui_hidden: bool,
     pub always_on_top: bool,
     pub drop_hover_active: bool,
@@ -567,6 +568,7 @@ impl AppState {
             playlist_name_input: TextEdit::new(""),
             active_popover: None,
             context_menu: None,
+            command_palette: crate::palette::CommandPaletteState::default(),
             ui_hidden: false,
             always_on_top: false,
             drop_hover_active: false,
@@ -646,6 +648,8 @@ impl AppState {
 
         if headless {
             s.seed_demo_playback_state();
+        } else {
+            s.sync_subtitle_style();
         }
         s
     }
@@ -872,6 +876,95 @@ impl AppState {
         self.create_playlist(name);
     }
 
+    pub fn open_command_palette(&mut self, tx: &mut Tx) {
+        self.active_popover = None;
+        self.context_menu = None;
+        self.command_palette.open = true;
+        self.command_palette.query = TextEdit::new("");
+        self.command_palette.path.clear();
+        self.command_palette.selected = 0;
+        tx.focus(crate::palette::PALETTE_INPUT_KEY, false);
+        tx.scroll_to_y(crate::palette::PALETTE_LIST_KEY, 0.0);
+    }
+
+    pub fn close_command_palette(&mut self) {
+        self.command_palette.open = false;
+        self.command_palette.query = TextEdit::new("");
+        self.command_palette.path.clear();
+        self.command_palette.selected = 0;
+    }
+
+    pub fn toggle_command_palette(&mut self, tx: &mut Tx) {
+        if self.command_palette.open {
+            self.close_command_palette();
+        } else {
+            self.open_command_palette(tx);
+        }
+    }
+
+    pub fn palette_move_selection(&mut self, delta: isize, tx: &mut Tx) {
+        let count = crate::palette::visible_entries(self).len();
+        if count == 0 {
+            self.command_palette.selected = 0;
+            return;
+        }
+        let cur = self.command_palette.selected.min(count - 1) as isize;
+        let next = (cur + delta).rem_euclid(count as isize) as usize;
+        self.command_palette.selected = next;
+        let row_stride = crate::palette::PALETTE_ROW_HEIGHT + 2.0;
+        let target_y = ((next as f32) * row_stride - row_stride * 2.5).max(0.0);
+        tx.scroll_to_y(crate::palette::PALETTE_LIST_KEY, target_y);
+    }
+
+    pub fn palette_drill_into(&mut self, node: crate::palette::PaletteNodeId, tx: &mut Tx) {
+        self.command_palette.path = node.canonical_path();
+        self.command_palette.query = TextEdit::new("");
+        self.command_palette.selected = 0;
+        tx.focus(crate::palette::PALETTE_INPUT_KEY, false);
+        tx.scroll_to_y(crate::palette::PALETTE_LIST_KEY, 0.0);
+    }
+
+    pub fn palette_pop(&mut self, tx: &mut Tx) {
+        self.command_palette.path.pop();
+        self.command_palette.query = TextEdit::new("");
+        self.command_palette.selected = 0;
+        tx.focus(crate::palette::PALETTE_INPUT_KEY, false);
+        tx.scroll_to_y(crate::palette::PALETTE_LIST_KEY, 0.0);
+    }
+
+    pub fn palette_jump_to_depth(&mut self, depth: usize, tx: &mut Tx) {
+        self.command_palette.path.truncate(depth);
+        self.command_palette.query = TextEdit::new("");
+        self.command_palette.selected = 0;
+        tx.focus(crate::palette::PALETTE_INPUT_KEY, false);
+        tx.scroll_to_y(crate::palette::PALETTE_LIST_KEY, 0.0);
+    }
+
+    pub fn activate_palette_index(&mut self, idx: usize, tx: &mut Tx) {
+        let entries = crate::palette::visible_entries(self);
+        let Some(entry) = entries.get(idx).cloned() else {
+            return;
+        };
+        match entry.kind {
+            crate::palette::PaletteKind::Drill(node) => {
+                self.palette_drill_into(node, tx);
+            }
+            crate::palette::PaletteKind::Action(action) => {
+                self.close_command_palette();
+                crate::palette::execute_palette_action(self, action, tx);
+            }
+        }
+    }
+
+    pub fn activate_palette_selected(&mut self, tx: &mut Tx) {
+        let entries = crate::palette::visible_entries(self);
+        if entries.is_empty() {
+            return;
+        }
+        let idx = self.command_palette.selected.min(entries.len() - 1);
+        self.activate_palette_index(idx, tx);
+    }
+
     pub fn set_app_icon_style(&mut self, style: crate::persistence::AppIconStyle) {
         self.settings.app_icon_style = style;
         self.persist_settings();
@@ -922,6 +1015,7 @@ impl AppState {
             || self.pointer_in_chrome
             || self.active_popover.is_some()
             || self.context_menu.is_some()
+            || self.command_palette.open
             || self.inspector_tab.is_some()
             || self.queue_open
             || self.compact_library_open
@@ -1447,6 +1541,113 @@ impl AppState {
     pub fn set_sub_scale(&mut self, scale: f32) {
         self.sub_scale = scale.clamp(0.4, 3.0);
         self.engine.send(EngineCommand::SetSubScale(self.sub_scale));
+        self.show_osd(
+            format!("Subtitle Size {}%", (self.sub_scale * 100.0).round() as i32),
+            None,
+        );
+    }
+
+    pub fn sync_subtitle_style(&self) {
+        self.engine
+            .send(EngineCommand::SetSubtitleStyle(crate::vlc::SubtitleStyle {
+                color_rgb: crate::persistence::subtitle_color_rgb(&self.settings.subtitle_color),
+                outline_thickness: if self.settings.subtitle_outline {
+                    crate::persistence::subtitle_outline_px(&self.settings.subtitle_outline_thickness)
+                } else {
+                    0
+                },
+                bg_opacity: self.settings.subtitle_bg_opacity,
+                bold: self.settings.subtitle_bold,
+            }));
+    }
+
+    pub fn set_subtitle_color(&mut self, color: &str) {
+        self.settings.subtitle_color = color.to_string();
+        self.persist_settings();
+        self.sync_subtitle_style();
+        self.show_osd(format!("Subtitle Color: {color}"), None);
+    }
+
+    pub fn set_subtitle_outline_thickness(&mut self, thickness: &str) {
+        self.settings.subtitle_outline_thickness = thickness.to_string();
+        self.settings.subtitle_outline = thickness != "None";
+        self.persist_settings();
+        self.sync_subtitle_style();
+        self.show_osd(format!("Subtitle Outline: {thickness}"), None);
+    }
+
+    pub fn set_subtitle_bg_opacity(&mut self, opacity_pct: i32) {
+        self.settings.subtitle_bg_opacity = opacity_pct.clamp(0, 100);
+        self.persist_settings();
+        self.sync_subtitle_style();
+        self.show_osd(format!("Subtitle Background: {}%", self.settings.subtitle_bg_opacity), None);
+    }
+
+    pub fn set_subtitle_bold(&mut self, bold: bool) {
+        self.settings.subtitle_bold = bold;
+        self.persist_settings();
+        self.sync_subtitle_style();
+        self.show_osd(
+            if bold { "Subtitle Bold: On" } else { "Subtitle Bold: Off" },
+            None,
+        );
+    }
+
+    pub fn select_audio_track(&mut self, track_id: Option<String>) {
+        let mut chosen = "Off".to_string();
+        for at in &mut self.audio_tracks {
+            at.selected = track_id.as_deref() == Some(at.id.as_str());
+            if at.selected {
+                chosen = at.name.clone();
+            }
+        }
+        self.engine.send(EngineCommand::SelectTrack {
+            kind: TrackKind::Audio,
+            track_id,
+        });
+        self.show_osd(format!("Audio Track: {chosen}"), None);
+    }
+
+    pub fn select_subtitle_track(&mut self, track_id: Option<String>) {
+        let mut chosen = "Off".to_string();
+        for st in &mut self.subtitle_tracks {
+            st.selected = track_id.as_deref() == Some(st.id.as_str());
+            if st.selected {
+                chosen = st.name.clone();
+            }
+        }
+        self.engine.send(EngineCommand::SelectTrack {
+            kind: TrackKind::Subtitle,
+            track_id,
+        });
+        self.show_osd(format!("Subtitle Track: {chosen}"), None);
+    }
+
+    pub fn select_video_track(&mut self, track_id: Option<String>) {
+        let mut chosen = "Off".to_string();
+        for vt in &mut self.video_tracks {
+            vt.selected = track_id.as_deref() == Some(vt.id.as_str());
+            if vt.selected {
+                chosen = vt.name.clone();
+            }
+        }
+        self.engine.send(EngineCommand::SelectTrack {
+            kind: TrackKind::Video,
+            track_id,
+        });
+        self.show_osd(format!("Video Track: {chosen}"), None);
+    }
+
+    pub fn select_audio_device(&mut self, dev_id: String) {
+        let label = self
+            .audio_devices
+            .iter()
+            .find(|d| d.id == dev_id)
+            .map(|d| d.description.clone())
+            .unwrap_or_else(|| dev_id.clone());
+        self.active_audio_device = Some(dev_id.clone());
+        self.engine.send(EngineCommand::SetAudioDevice(dev_id));
+        self.show_osd(format!("Audio Device: {label}"), None);
     }
 
     pub fn set_audio_delay_ms(&mut self, ms: i64, shortcut: Option<&str>) {

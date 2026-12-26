@@ -5,8 +5,90 @@ use crate::theme::ThemeMode;
 use crate::ui::player::{open_folder_dialog, open_media_file_dialog, open_subtitle_file_dialog};
 use crate::vlc::EngineCommand;
 
+/// Keyboard navigation & drill-down handler while the Command Palette is open.
+pub fn handle_palette_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !s.command_palette.open {
+        return false;
+    }
+    if let Key::Command(ch) = ev.key {
+        if ch.eq_ignore_ascii_case(&'p') && ev.mods.shift {
+            s.close_command_palette();
+            return true;
+        }
+    }
+    match &ev.key {
+        Key::Escape => {
+            s.close_command_palette();
+            true
+        }
+        Key::Down => {
+            s.palette_move_selection(1, tx);
+            true
+        }
+        Key::Up => {
+            s.palette_move_selection(-1, tx);
+            true
+        }
+        Key::Enter => {
+            s.activate_palette_selected(tx);
+            true
+        }
+        Key::Tab => {
+            let entries = crate::palette::visible_entries(s);
+            let idx = s.command_palette.selected.min(entries.len().saturating_sub(1));
+            if let Some(entry) = entries.get(idx) {
+                if let crate::palette::PaletteKind::Drill(node) = entry.kind {
+                    s.palette_drill_into(node, tx);
+                    return true;
+                }
+            }
+            s.palette_move_selection(if ev.mods.shift { -1 } else { 1 }, tx);
+            true
+        }
+        Key::Right if s.command_palette.query.text.is_empty() => {
+            let entries = crate::palette::visible_entries(s);
+            let idx = s.command_palette.selected.min(entries.len().saturating_sub(1));
+            if let Some(entry) = entries.get(idx) {
+                if let crate::palette::PaletteKind::Drill(node) = entry.kind {
+                    s.palette_drill_into(node, tx);
+                    return true;
+                }
+            }
+            true
+        }
+        Key::Backspace
+            if s.command_palette.query.text.is_empty() && !s.command_palette.path.is_empty() =>
+        {
+            s.palette_pop(tx);
+            true
+        }
+        Key::Left
+            if (ev.mods.cmd || s.command_palette.query.text.is_empty())
+                && !s.command_palette.path.is_empty() =>
+        {
+            s.palette_pop(tx);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Window-wide key capture respecting focused text inputs (`tx.text_focused()`).
 pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // ⌘⇧P toggles the deep Command Palette in ALL views, screens, and modals!
+    if let Key::Command(ch) = ev.key {
+        if ch.eq_ignore_ascii_case(&'p') && ev.mods.shift {
+            s.toggle_command_palette(tx);
+            return true;
+        }
+    }
+
+    // When the Command Palette is open, capture navigation & drill-down keys while letting
+    // ordinary text typing & clipboard shortcuts flow to the palette's search text_input.
+    if s.command_palette.open {
+        return handle_palette_key(s, ev, tx);
+    }
+
     // Always handle Escape to dismiss overlays/modals or exit fullscreen
     if matches!(ev.key, Key::Escape) {
         if s.settings_open {
@@ -100,6 +182,7 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
 
     // Do NOT intercept playback shortcuts while typing in search bars or dialogs!
     if tx.text_focused()
+        || s.command_palette.open
         || s.settings_open
         || s.open_stream_open
         || s.new_playlist_open
@@ -199,6 +282,10 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
 /// Native macOS application menu bar (`Ansuz`, `File`, `Playback`, `View`).
 pub fn native_menu_items() -> Vec<MenuItem<AppState>> {
     vec![
+        MenuItem::with_action("Command Palette…", |s: &mut AppState, tx| {
+            s.toggle_command_palette(tx);
+        })
+        .id("app-command-palette"),
         MenuItem::with_action("Settings…", |s: &mut AppState, _| {
             s.settings_open = true;
         })

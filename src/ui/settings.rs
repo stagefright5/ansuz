@@ -5,7 +5,7 @@ use rune::{
 
 use crate::icons;
 use crate::macos_icon;
-use crate::persistence::{AppIconStyle, SubtitleAutoDetect};
+use crate::persistence::{AppIconStyle, SubtitleAutoDetect, SUBTITLE_COLOR_PRESETS};
 use crate::state::{AppState, SettingsCategory};
 use crate::theme::{ThemeMode, VlcTokens, ACCENT_PRESETS};
 use crate::ui::inspector::rect_switch_visual;
@@ -747,6 +747,25 @@ fn category_body(s: &AppState, cat: SettingsCategory, t: &VlcTokens) -> El {
                 );
             }
 
+            let mut sub_swatches = row().gap(6.0).items_center();
+            for preset in SUBTITLE_COLOR_PRESETS {
+                let name = preset.name;
+                let on = s.settings.subtitle_color.eq_ignore_ascii_case(name);
+                sub_swatches = sub_swatches.child(
+                    el().key(format!("sub-color-{}", name.to_ascii_lowercase()))
+                        .role("button")
+                        .label(format!("Subtitle color {name}"))
+                        .focusable(true)
+                        .size(22.0, 22.0)
+                        .radius(t.r_sm)
+                        .fill(Color::srgb(preset.rgb))
+                        .border(if on { 2.0 } else { 1.0 }, if on { t.accent } else { t.border })
+                        .cursor(Cursor::Pointer)
+                        .help(name)
+                        .on_press(move |s: &mut AppState| s.set_subtitle_color(name)),
+                );
+            }
+
             let basic = col()
                 .w_full()
                 .gap(12.0)
@@ -770,17 +789,53 @@ fn category_body(s: &AppState, cat: SettingsCategory, t: &VlcTokens) -> El {
                         },
                     ),
                     t,
+                ))
+                .child(setting_row(
+                    "Subtitle Text Color",
+                    "Text color passed to libVLC's freetype renderer (White, Silver, Yellow, Gold, Cyan, Lime, Amber, Gray, Black).",
+                    col()
+                        .items_end()
+                        .gap(4.0)
+                        .child(sub_swatches)
+                        .child(
+                            text(s.settings.subtitle_color.clone())
+                                .font(TextStyle::new(11.0, 500.0))
+                                .color(t.text_muted),
+                        ),
+                    t,
                 ));
-            let adv = toggle_row(
-                "Render Crisp Text Outline",
-                "Draw a subtle dark border behind subtitle text for bright scenes.",
-                s.settings.subtitle_outline,
-                t,
-                |s| {
-                    s.settings.subtitle_outline = !s.settings.subtitle_outline;
-                    s.persist_settings();
-                },
-            );
+            let adv = col()
+                .w_full()
+                .gap(10.0)
+                .child(setting_row(
+                    "Text Outline Thickness",
+                    "Border drawn behind subtitle text for readability over bright scenes.",
+                    choice_chips_str(
+                        &["None", "Thin", "Normal", "Thick"],
+                        &s.settings.subtitle_outline_thickness,
+                        t,
+                        |s, v| s.set_subtitle_outline_thickness(v),
+                    ),
+                    t,
+                ))
+                .child(setting_row(
+                    "Background Box Opacity",
+                    "Optional translucent dark plate behind subtitle lines.",
+                    choice_chips_i32(
+                        &[("0%", 0), ("25%", 25), ("50%", 50), ("75%", 75), ("100%", 100)],
+                        s.settings.subtitle_bg_opacity,
+                        t,
+                        |s, v| s.set_subtitle_bg_opacity(v),
+                    ),
+                    t,
+                ))
+                .child(toggle_row(
+                    "Bold Subtitle Font",
+                    "Render subtitles in bold weight.",
+                    s.settings.subtitle_bold,
+                    t,
+                    |s| s.set_subtitle_bold(!s.settings.subtitle_bold),
+                ));
             (basic, adv)
         }
         SettingsCategory::Library => {

@@ -16,7 +16,7 @@ use super::surface_bridge::{
 };
 use super::{
     AudioDevice, EngineCommand, EngineEvent, MediaMeta, MediaSource, PlaybackHandle,
-    PlaybackStatus, TrackInfo, TrackKind,
+    PlaybackStatus, SubtitleStyle, TrackInfo, TrackKind,
 };
 
 enum WorkerMsg {
@@ -378,8 +378,53 @@ fn run_vlc_worker(
     emit_audio_devices(&api, mp, &event_tx, &waker);
 
     let mut current_media: *mut libvlc_media_t = std::ptr::null_mut();
+    let mut current_source: Option<MediaSource> = None;
+    let mut current_sub_style = SubtitleStyle::default();
     let mut current_eq: *mut libvlc_equalizer_t = std::ptr::null_mut();
     let mut is_paused = false;
+
+    let open_media_with_style = |api: &LibVlcApi,
+                                 source: &MediaSource,
+                                 style: &SubtitleStyle|
+     -> *mut libvlc_media_t {
+        unsafe {
+            let media = match source {
+                MediaSource::File(path) => {
+                    if let Ok(cpath) = CString::new(path.to_string_lossy().as_bytes()) {
+                        (api.libvlc_media_new_path)(cpath.as_ptr())
+                    } else {
+                        std::ptr::null_mut()
+                    }
+                }
+                MediaSource::Url(url) => {
+                    if let Ok(curl) = CString::new(url.as_str()) {
+                        (api.libvlc_media_new_location)(curl.as_ptr())
+                    } else {
+                        std::ptr::null_mut()
+                    }
+                }
+            };
+            if !media.is_null() {
+                let bg_alpha = ((style.bg_opacity.clamp(0, 100) as f32 / 100.0) * 255.0).round() as i32;
+                let opts = [
+                    format!(":freetype-color={}", style.color_rgb & 0xFFFFFF),
+                    format!(":freetype-outline-thickness={}", style.outline_thickness.clamp(0, 6)),
+                    format!(":freetype-background-opacity={bg_alpha}"),
+                    if style.bold {
+                        ":freetype-bold".to_string()
+                    } else {
+                        ":no-freetype-bold".to_string()
+                    },
+                ];
+                for opt in &opts {
+                    if let Ok(copt) = CString::new(opt.as_str()) {
+                        (api.libvlc_media_add_option)(media, copt.as_ptr());
+                    }
+                }
+            }
+            media
+        }
+    };
 
     while let Ok(msg) = worker_rx.recv() {
         match msg {
@@ -395,22 +440,7 @@ fn run_vlc_worker(
                     source,
                     start_time_ms,
                 } => unsafe {
-                    let media = match &source {
-                        MediaSource::File(path) => {
-                            if let Ok(cpath) = CString::new(path.to_string_lossy().as_bytes()) {
-                                (api.libvlc_media_new_path)(cpath.as_ptr())
-                            } else {
-                                std::ptr::null_mut()
-                            }
-                        }
-                        MediaSource::Url(url) => {
-                            if let Ok(curl) = CString::new(url.as_str()) {
-                                (api.libvlc_media_new_location)(curl.as_ptr())
-                            } else {
-                                std::ptr::null_mut()
-                            }
-                        }
-                    };
+                    let media = open_media_with_style(&api, &source, &current_sub_style);
                     if media.is_null() {
                         let _ = event_tx.send(EngineEvent::Error("Failed to open media source.".into()));
                         continue;
@@ -419,6 +449,7 @@ fn run_vlc_worker(
                         (api.libvlc_media_release)(current_media);
                     }
                     current_media = media;
+                    current_source = Some(source);
                     (api.libvlc_media_player_set_media)(mp, current_media);
                     (api.libvlc_media_player_play)(mp);
                     is_paused = false;
@@ -514,6 +545,30 @@ fn run_vlc_worker(
                 },
                 EngineCommand::SetSubScale(scale) => unsafe {
                     (api.libvlc_video_set_spu_text_scale)(mp, scale.clamp(0.1, 5.0));
+                },
+                EngineCommand::SetSubtitleStyle(style) => unsafe {
+                    let changed = current_sub_style != style;
+                    current_sub_style = style;
+                    if changed && !current_media.is_null() {
+                        if let Some(src) = current_source.clone() {
+                            let cur_us = (api.libvlc_media_player_get_time)(mp);
+                            let was_paused = is_paused;
+                            let media = open_media_with_style(&api, &src, &current_sub_style);
+                            if !media.is_null() {
+                                (api.libvlc_media_release)(current_media);
+                                current_media = media;
+                                (api.libvlc_media_player_set_media)(mp, current_media);
+                                (api.libvlc_media_player_play)(mp);
+                                if cur_us > 0 {
+                                    (api.libvlc_media_player_set_time)(mp, cur_us, false);
+                                }
+                                if was_paused {
+                                    (api.libvlc_media_player_set_pause)(mp, 1);
+                                }
+                                emit_tracks(&api, mp, current_media, &event_tx, &waker);
+                            }
+                        }
+                    }
                 },
                 EngineCommand::SetAudioDelayMs(ms) => unsafe {
                     (api.libvlc_audio_set_delay)(mp, ms.saturating_mul(1_000));

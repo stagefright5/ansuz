@@ -20,6 +20,7 @@ pub struct LibVlcApi {
 
     pub libvlc_media_new_path: FnMediaNewPath,
     pub libvlc_media_new_location: FnMediaNewLocation,
+    pub libvlc_media_add_option: FnMediaAddOption,
     pub libvlc_media_release: FnMediaRelease,
     pub libvlc_media_get_duration: FnMediaGetDuration,
     pub libvlc_media_get_meta: FnMediaGetMeta,
@@ -201,6 +202,7 @@ impl LibVlcApi {
 
                 libvlc_media_new_path: load_sym(&vlc_lib, b"libvlc_media_new_path\0")?,
                 libvlc_media_new_location: load_sym(&vlc_lib, b"libvlc_media_new_location\0")?,
+                libvlc_media_add_option: load_sym(&vlc_lib, b"libvlc_media_add_option\0")?,
                 libvlc_media_release: load_sym(&vlc_lib, b"libvlc_media_release\0")?,
                 libvlc_media_get_duration: load_sym(&vlc_lib, b"libvlc_media_get_duration\0")?,
                 libvlc_media_get_meta: load_sym(&vlc_lib, b"libvlc_media_get_meta\0")?,

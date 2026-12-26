@@ -72,6 +72,25 @@ impl VideoAdjust {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubtitleStyle {
+    pub color_rgb: u32,
+    pub outline_thickness: i32,
+    pub bg_opacity: i32,
+    pub bold: bool,
+}
+
+impl Default for SubtitleStyle {
+    fn default() -> Self {
+        Self {
+            color_rgb: 0xFFFFFF,
+            outline_thickness: 4,
+            bg_opacity: 0,
+            bold: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaMeta {
     pub title: String,
@@ -114,6 +133,7 @@ pub enum EngineCommand {
     AddSubtitleFile(PathBuf),
     SetSubDelayMs(i64),
     SetSubScale(f32),
+    SetSubtitleStyle(SubtitleStyle),
     SetAudioDelayMs(i64),
     SetAudioOutputModule(String),
     SetAudioDevice(String),

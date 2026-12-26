@@ -220,6 +220,7 @@ pub fn new_playlist_modal(s: &AppState, t: &VlcTokens) -> El {
 /// Dedicated Keyboard Shortcuts dialog (pulled out of Settings per Juxtopposed's design).
 pub fn hotkeys_modal(t: &VlcTokens) -> El {
     let bindings: &[(&str, &str)] = &[
+        ("Command Palette (Deep Search & Drill-Down)", "⌘⇧P"),
         ("Play / Pause", "Space"),
         ("Seek Backward / Forward", "← / →"),
         ("Long Seek (±30 s)", "Shift + ← / →"),

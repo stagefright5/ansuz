@@ -1,3 +1,4 @@
+pub mod command_palette;
 pub mod context_menu;
 pub mod controls;
 pub mod dialogs;
@@ -36,6 +37,9 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     if s.settings_open {
         layer.push(settings::settings_modal(s, cx, &t));
+    }
+    if s.command_palette.open {
+        layer.push(command_palette::command_palette_overlay(s, cx, &t));
     }
 
     rune_kit::root(body, layer)
