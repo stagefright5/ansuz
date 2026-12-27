@@ -15,14 +15,17 @@ use crate::ui::top_bar::top_bar;
 
 pub fn player_view(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, layer: &mut Vec<El>) -> El {
     let chrome_visible = s.should_show_chrome();
+    let hide_cursor = s.should_hide_cursor();
     let has_sidebars = s.compact_library_open || s.queue_open || s.inspector_tab.is_some();
-    let overlay_chrome = !has_sidebars && !s.current_is_audio;
+    let overlay_chrome = !has_sidebars && !s.current_is_audio && !s.pip_open;
 
     // Central video / audio canvas
     let use_native_video =
-        s.uses_native_video_view && !s.current_is_audio && s.current_path.is_some();
+        s.uses_native_video_view && !s.current_is_audio && s.current_path.is_some() && !s.pip_open;
 
-    let stage_content = if s.current_is_audio {
+    let stage_content = if s.pip_open {
+        pip_active_placeholder(s, t)
+    } else if s.current_is_audio {
         audio_cover_stage(s, t)
     } else if use_native_video {
         // Real macOS interactive video: host VLC 4's native AVSampleBufferDisplayLayer
@@ -125,8 +128,13 @@ pub fn player_view(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, layer: &mut V
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
+        .cursor(if hide_cursor {
+            Cursor::Hidden
+        } else {
+            Cursor::Default
+        })
         .on_pointer_move(|s: &mut AppState, _pt| {
-            s.pointer_in_chrome = false;
+            s.clear_chrome_hover();
             s.note_pointer_activity();
         })
         .on_wheel(|s: &mut AppState, ev: WheelEvent, _| s.handle_wheel_volume(ev.dy))
@@ -141,6 +149,8 @@ pub fn player_view(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, layer: &mut V
         })
         .on_double_press(|s: &mut AppState, tx: &mut Tx| {
             if s.settings.double_click_fullscreen {
+                s.clear_chrome_hover();
+                s.note_pointer_activity();
                 tx.toggle_full_screen();
             }
         })
@@ -161,7 +171,7 @@ pub fn player_view(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, layer: &mut V
         .h_full()
         .child(stage_content);
 
-    if s.current_path.is_some() {
+    if s.current_path.is_some() && !s.pip_open {
         stage_wrap = stage_wrap.child(stage_interact);
     }
 
@@ -356,6 +366,7 @@ pub fn player_view(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, layer: &mut V
         stage_wrap = stage_wrap.child(
             el().key("player-osd-pill")
                 .absolute(18.0, osd_y)
+                .inert()
                 .child(pill),
         );
     }
@@ -379,6 +390,11 @@ pub fn player_view(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, layer: &mut V
         .w_full()
         .h_full()
         .fill(Color::srgb(0x050506))
+        .cursor(if hide_cursor {
+            Cursor::Hidden
+        } else {
+            Cursor::Default
+        })
         .on_drop_hover(|s: &mut AppState, over, _| {
             s.drop_hover_active = over;
         })
@@ -413,6 +429,63 @@ pub fn player_view(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, layer: &mut V
             .child(middle)
             .child(bottom_controls(s, cx, t, chrome_visible))
     }
+}
+
+fn pip_active_placeholder(s: &AppState, t: &VlcTokens) -> El {
+    let title = if s.current_title.is_empty() {
+        "Active Video".to_string()
+    } else {
+        s.current_title.clone()
+    };
+    col()
+        .key("player-pip-placeholder")
+        .w_full()
+        .h_full()
+        .center()
+        .gap(14.0)
+        .fill(t.canvas)
+        .child(
+            el().size(64.0, 64.0)
+                .radius(14.0)
+                .fill(t.surface_elevated)
+                .border(1.0, t.border)
+                .center()
+                .child(icon(&icons::PIP, 28.0).color(t.accent)),
+        )
+        .child(
+            col()
+                .items_center()
+                .gap(4.0)
+                .child(
+                    text("Playing in Picture-in-Picture")
+                        .font(TextStyle::new(15.0, 600.0))
+                        .color(t.text),
+                )
+                .child(
+                    text(title)
+                        .font(TextStyle::new(12.5, 400.0))
+                        .color(t.text_secondary),
+                ),
+        )
+        .child(
+            el().key("player-pip-return-btn")
+                .role("button")
+                .label("Return video to main window")
+                .focusable(true)
+                .px(16.0)
+                .py(8.0)
+                .radius(t.r_md)
+                .fill(t.accent)
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    s.exit_pip(tx);
+                })
+                .child(
+                    text("Return Video to Window")
+                        .font(TextStyle::new(12.5, 600.0))
+                        .color(t.accent_text),
+                ),
+        )
 }
 
 fn audio_cover_stage(s: &AppState, t: &VlcTokens) -> El {

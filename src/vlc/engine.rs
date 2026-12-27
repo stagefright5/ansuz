@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rune::{NativeSurface, Waker};
+use rune::NativeSurface;
 
 use super::ffi::*;
 use super::loader::LibVlcApi;
@@ -16,7 +16,7 @@ use super::surface_bridge::{
 };
 use super::{
     AudioDevice, EngineCommand, EngineEvent, MediaMeta, MediaSource, PlaybackHandle,
-    PlaybackStatus, SubtitleStyle, TrackInfo, TrackKind,
+    PlaybackStatus, SharedWaker, SubtitleStyle, TrackInfo, TrackKind,
 };
 
 enum WorkerMsg {
@@ -28,7 +28,7 @@ enum WorkerMsg {
 struct CallbackCtx {
     event_tx: Sender<EngineEvent>,
     worker_tx: Sender<WorkerMsg>,
-    waker: Option<Waker>,
+    waker: SharedWaker,
     last_time_emit_ms: AtomicI64,
     start_instant: Instant,
 }
@@ -36,9 +36,7 @@ struct CallbackCtx {
 impl CallbackCtx {
     fn emit(&self, ev: EngineEvent) {
         let _ = self.event_tx.send(ev);
-        if let Some(w) = &self.waker {
-            w();
-        }
+        self.waker.wake();
     }
 }
 
@@ -182,15 +180,12 @@ unsafe extern "C" fn cb_audio_device_changed(opaque: *mut c_void, _device: *cons
     let _ = ctx.worker_tx.send(WorkerMsg::RefreshAudioDevices);
 }
 
-pub fn spawn_libvlc_engine(
+pub(crate) fn spawn_libvlc_engine(
     aout: &str,
     native_nsview: Option<usize>,
-    waker: Option<Waker>,
+    waker: SharedWaker,
 ) -> Result<PlaybackHandle, String> {
     let surface = NativeSurface::new();
-    if let Some(w) = &waker {
-        surface.set_waker(w.clone());
-    }
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCommand>();
     let (event_tx, event_rx) = mpsc::channel::<EngineEvent>();
@@ -198,6 +193,7 @@ pub fn spawn_libvlc_engine(
 
     let worker_surface = surface.clone();
     let worker_event_tx = event_tx.clone();
+    let worker_waker = waker.clone();
     let aout_owned = aout.to_string();
 
     thread::Builder::new()
@@ -209,7 +205,7 @@ pub fn spawn_libvlc_engine(
                 cmd_rx,
                 worker_event_tx,
                 worker_surface,
-                waker,
+                worker_waker,
                 init_tx,
             );
         })
@@ -220,6 +216,7 @@ pub fn spawn_libvlc_engine(
             tx: cmd_tx,
             rx: event_rx,
             surface,
+            waker,
             is_stub: false,
         }),
         Ok(Err(err)) => Err(err),
@@ -233,7 +230,7 @@ fn run_vlc_worker(
     cmd_rx: Receiver<EngineCommand>,
     event_tx: Sender<EngineEvent>,
     surface: NativeSurface,
-    waker: Option<Waker>,
+    waker: SharedWaker,
     init_tx: mpsc::SyncSender<Result<(), String>>,
 ) {
     let api = match LibVlcApi::load() {
@@ -372,6 +369,7 @@ fn run_vlc_worker(
         eq_presets,
         eq_frequencies,
     });
+    waker.wake();
     let _ = init_tx.send(Ok(()));
 
     // Initial audio devices snapshot
@@ -442,6 +440,7 @@ fn run_vlc_worker(
                     let media = open_media_with_style(&api, &source, &current_sub_style);
                     if media.is_null() {
                         let _ = event_tx.send(EngineEvent::Error("Failed to open media source.".into()));
+                        waker.wake();
                         continue;
                     }
                     if !current_media.is_null() {
@@ -734,7 +733,7 @@ fn emit_audio_devices(
     api: &LibVlcApi,
     mp: *mut libvlc_media_player_t,
     event_tx: &Sender<EngineEvent>,
-    waker: &Option<Waker>,
+    waker: &SharedWaker,
 ) {
     unsafe {
         let mut devices = Vec::new();
@@ -773,9 +772,7 @@ fn emit_audio_devices(
         };
 
         let _ = event_tx.send(EngineEvent::AudioDevicesUpdated { devices, active_id });
-        if let Some(w) = waker {
-            w();
-        }
+        waker.wake();
     }
 }
 
@@ -784,7 +781,7 @@ fn emit_tracks(
     mp: *mut libvlc_media_player_t,
     media: *mut libvlc_media_t,
     event_tx: &Sender<EngineEvent>,
-    waker: &Option<Waker>,
+    waker: &SharedWaker,
 ) {
     unsafe {
         let video = read_tracks_of_type(api, mp, LIBVLC_TRACK_VIDEO, TrackKind::Video);
@@ -816,9 +813,7 @@ fn emit_tracks(
             subtitles,
             meta,
         });
-        if let Some(w) = waker {
-            w();
-        }
+        waker.wake();
     }
 }
 

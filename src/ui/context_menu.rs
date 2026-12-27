@@ -19,9 +19,9 @@ pub fn context_menu_overlay(
     let (win_w, win_h) = cx.window_size();
     let menu_w = 236.0_f32.min((win_w - 24.0).max(180.0));
     let natural_inner_h = if s.store.playlists.is_empty() {
-        482.0_f32
-    } else {
         511.0_f32
+    } else {
+        540.0_f32
     };
     let max_panel_h = (win_h - 24.0).max(140.0);
     let inner_h = natural_inner_h.min(max_panel_h - 12.0);
@@ -146,6 +146,21 @@ pub fn context_menu_overlay(
             el()
         })
         .child(divider(t))
+        .child(
+            ctx_item(
+                if s.pip_open {
+                    "Exit Picture-in-Picture"
+                } else {
+                    "Picture-in-Picture"
+                },
+                "",
+                t,
+            )
+            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                s.context_menu = None;
+                s.toggle_pip(tx);
+            }),
+        )
         .child(
             ctx_item(
                 if s.ui_hidden {

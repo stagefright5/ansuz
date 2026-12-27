@@ -1,9 +1,10 @@
-use rune::{el, icon, row, text, Color, Cursor, Cx, El, GridTrack, Phase, TextStyle, WheelEvent};
+use rune::{el, icon, row, text, Color, Cursor, Cx, El, GridTrack, Phase, TextStyle};
 
 use crate::icons;
 use crate::library::format_time_ms;
 use crate::state::{AppState, InspectorTab, QuickPopover};
 use crate::theme::VlcTokens;
+use crate::ui::volume::{cone_volume_control, ConeVolumeVariant};
 use crate::vlc::PlaybackStatus;
 
 pub fn bottom_controls(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, visible: bool) -> El {
@@ -97,7 +98,7 @@ pub fn bottom_controls(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, visible: 
     .color(t.text_muted)
     .px(4.0);
 
-    let volume_widget = cone_volume_control(s, compact, t);
+    let volume_widget = cone_volume_control(s, ConeVolumeVariant::BottomBar { compact }, t);
 
     let audio_active = s.active_popover == Some(QuickPopover::Audio);
     let audio_btn = icon_ctrl(
@@ -198,9 +199,11 @@ pub fn bottom_controls(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, visible: 
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
         .backdrop_blur(14.0)
         .opacity(if visible { 1.0 } else { 0.0 })
-        .on_hover(|s: &mut AppState| {
-            s.pointer_in_chrome = true;
-            s.note_pointer_activity();
+        .on_hover_change(|s: &mut AppState, inside, _| {
+            s.pointer_in_bottom_bar = inside;
+            if inside {
+                s.note_pointer_activity();
+            }
         })
         .child(left_cluster)
         .child(seek_bar)
@@ -334,132 +337,4 @@ fn thick_seek_bar(s: &AppState, frac: f32, compact: bool, t: &VlcTokens) -> El {
     }
 
     container
-}
-
-/// Juxtopposed's cone-shaped horizontal volume bar (0–200% with classic green → yellow → red boost).
-fn cone_volume_control(s: &AppState, compact: bool, t: &VlcTokens) -> El {
-    let eff_vol = if s.muted { 0 } else { s.volume };
-    let max_vol = if s.settings.allow_volume_boost_200 {
-        200.0
-    } else {
-        100.0
-    };
-    let frac = (eff_vol as f32 / max_vol).clamp(0.0, 1.0);
-
-    let mute_btn = el()
-        .key("ctrl-mute-btn")
-        .role("button")
-        .label(if s.muted || s.volume == 0 {
-            "Unmute"
-        } else {
-            "Mute"
-        })
-        .focusable(true)
-        .size(26.0, 26.0)
-        .center()
-        .radius(t.r_sm)
-        .hover(t.surface_hover)
-        .press(t.surface_active)
-        .cursor(Cursor::Pointer)
-        .help("Mute / Unmute (M)")
-        .on_press(|s: &mut AppState| s.toggle_mute(Some("M")))
-        .child(
-            icon(
-                if s.muted || s.volume == 0 {
-                    &icons::VOLUME_MUTE
-                } else {
-                    &icons::VOLUME
-                },
-                15.0,
-            )
-            .color(if s.muted {
-                t.danger
-            } else {
-                t.text_secondary
-            }),
-        );
-
-    // 14 tapered vertical bars forming a true rising cone silhouette
-    const BARS: usize = 14;
-    let empty_bar_col = if t.dark {
-        Color::srgb(0x28282E)
-    } else {
-        Color::srgb(0xD4D4DC)
-    };
-
-    let mut cone = row()
-        .key("ctrl-volume-cone")
-        .role("slider")
-        .label(format!("Volume {}%", eff_vol))
-        .focusable(true)
-        .w(if compact { 56.0 } else { 78.0 })
-        .h(24.0)
-        .px(2.0)
-        .gap(1.5)
-        .items_center()
-        .cursor(Cursor::Pointer)
-        .help(format!("Volume: {}% (drag or scroll up to {}%)", eff_vol, max_vol as i32))
-        .on_wheel(|s: &mut AppState, ev: WheelEvent, _| s.handle_wheel_volume(ev.dy))
-        .on_drag(|s: &mut AppState, drag, _| {
-            s.note_pointer_activity();
-            let f = (drag.x / drag.w.max(1.0)).clamp(0.0, 1.0);
-            let max_v = if s.settings.allow_volume_boost_200 {
-                200.0
-            } else {
-                100.0
-            };
-            let target = (f * max_v).round() as i32;
-            s.set_volume(target, None);
-        });
-
-    for i in 0..BARS {
-        let bar_pos = (i as f32 + 0.5) / BARS as f32;
-        // Symmetrical horizontal cone: tapers linearly from 4 pt on left to 15 pt on right
-        let bar_h = 4.0 + (i as f32 / (BARS - 1) as f32) * 11.0;
-        let filled = frac > 0.0 && bar_pos <= frac + 0.02;
-        let bar_vol = bar_pos * max_vol;
-        let fill = if !filled {
-            empty_bar_col
-        } else if bar_vol <= 100.0 {
-            t.vol_green
-        } else if bar_vol <= 145.0 {
-            t.vol_yellow
-        } else {
-            t.vol_red
-        };
-        cone = cone.child(
-            el().grow(1.0)
-                .h(bar_h)
-                .radius(1.0)
-                .fill(fill)
-                .self_center(),
-        );
-    }
-
-    let mut vol_row = row().items_center().gap(2.0).child(mute_btn).child(cone);
-
-    // Fixed-width % readout prevents horizontal seek-bar jitter when crossing 100% <-> 101%
-    if !compact {
-        let pct_color = if s.muted || eff_vol == 0 {
-            t.text_muted
-        } else if eff_vol > 145 {
-            t.vol_red
-        } else if eff_vol > 100 {
-            t.vol_yellow
-        } else {
-            t.text_muted
-        };
-        vol_row = vol_row.child(
-            row()
-                .w(34.0)
-                .justify_end()
-                .child(
-                    text(format!("{eff_vol}%"))
-                        .font(TextStyle::new(10.0, if eff_vol > 100 { 600.0 } else { 500.0 }))
-                        .color(pct_color),
-                ),
-        );
-    }
-
-    vol_row
 }

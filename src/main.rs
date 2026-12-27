@@ -40,9 +40,13 @@ fn setup(s: &mut AppState, wake: Waker) {
 }
 
 fn poll(s: &mut AppState, dt: f64, tx: &mut rune::Tx) -> bool {
-    s.sync_window_metadata(tx);
+    let is_pip = tx.window_key() == Some(crate::ui::pip::PIP_WINDOW_KEY);
+    if !is_pip {
+        s.sync_window_metadata(tx);
+    }
     let demo_moved = s.advance_demo_reel(dt);
     let engine_changed = s.poll_engine();
+    s.sync_timers_and_cursor(tx);
     demo_moved || engine_changed
 }
 
@@ -96,6 +100,11 @@ fn main() {
                 s.inspector_tab = Some(InspectorTab::Audio);
                 s.eq_enabled = true;
                 s.apply_eq_preset("Cinema");
+            }),
+            ("player-pip", |s| {
+                s.settings.theme_mode = ThemeMode::Dark;
+                s.view_mode = ViewMode::Player;
+                s.pip_open = true;
             }),
             ("player-library-queue", |s| {
                 s.settings.theme_mode = ThemeMode::Dark;
@@ -213,8 +222,15 @@ fn main() {
         .transparent(true)
         .macos_window(MacWindowOptions::default())
         .on_key_capture(shortcuts::handle_key_capture)
+        .on_focus(|s, focused, tx| {
+            s.on_window_focus_changed(focused, tx);
+        })
+        .on_placement(|s, placement, _| s.on_window_placement_changed(placement))
         .on_open_files(|s, files, _| {
             s.open_paths(files);
+        })
+        .on_close(|s, _| {
+            s.close_pip_window_only();
         })
         .on_quit_cleanup(std::time::Duration::from_secs(2), |s, cleanup, _| {
             s.flush_on_quit();
@@ -748,12 +764,12 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
 
-        // Compact PiP toggle
-        assert!(!rt.state.always_on_top);
-        run_cmd(&mut rt, "enter compact pip");
-        assert!(rt.state.always_on_top, "Compact PiP should activate via palette");
-        run_cmd(&mut rt, "exit compact pip");
-        assert!(!rt.state.always_on_top);
+        // Picture-in-Picture toggle (detaches floating PiP window & restores cleanly)
+        assert!(!rt.state.pip_open);
+        run_cmd(&mut rt, "enter picture-in-picture");
+        assert!(rt.state.pip_open, "Floating PiP should activate via palette");
+        run_cmd(&mut rt, "exit picture-in-picture");
+        assert!(!rt.state.pip_open);
 
         // Library View Style (List) & Sort Order (Unwatched First)
         run_cmd(&mut rt, "list view");
@@ -832,8 +848,12 @@ mod tests {
             .expect("ffmpeg available");
         assert!(status.success(), "ffmpeg failed to generate smoke clip");
 
-        let handle = vlc::engine::spawn_libvlc_engine("avsamplebuffer", None, None)
-            .expect("spawn real libVLC 4 engine with avsamplebuffer");
+        let handle = vlc::engine::spawn_libvlc_engine(
+            "avsamplebuffer",
+            None,
+            vlc::SharedWaker::default(),
+        )
+        .expect("spawn real libVLC 4 engine with avsamplebuffer");
         handle.send(vlc::EngineCommand::SetMute(true));
         handle.send(vlc::EngineCommand::Open {
             source: vlc::MediaSource::File(tmp_vid.clone()),
@@ -1156,8 +1176,12 @@ mod tests {
 
         // Run AppState backed by the REAL bundled libVLC 4.0 engine!
         let mut state = AppState::new(true, None, None);
-        state.engine = vlc::engine::spawn_libvlc_engine("avsamplebuffer", None, None)
-            .expect("spawn real libVLC 4 engine");
+        state.engine = vlc::engine::spawn_libvlc_engine(
+            "avsamplebuffer",
+            None,
+            vlc::SharedWaker::default(),
+        )
+        .expect("spawn real libVLC 4 engine");
         state.muted = true;
         state.engine.send(vlc::EngineCommand::SetMute(true));
 
@@ -1227,5 +1251,250 @@ mod tests {
         state.engine.send(vlc::EngineCommand::Stop);
         drop(state);
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn osd_arms_keyed_wake_and_disappears_without_pointer_move() {
+        use std::time::{Duration, Instant};
+
+        let mut rt = headless_rt();
+        rt.poll = Some(poll);
+        rt.state.live_timers = true;
+        rt.state.status = PlaybackStatus::Paused;
+        rt.state.show_osd("Volume 120%", Some("↑"));
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+
+        assert!(rt.find("player-osd-pill").is_some(), "OSD pill should be mounted");
+        assert!(
+            rt.wake_deadline().is_some(),
+            "active OSD must arm a Rune keyed wake so it dismisses without mouse movement"
+        );
+
+        // Simulate OSD_TIMEOUT elapsing with ZERO pointer movement
+        rt.state.osd.as_mut().unwrap().shown_at =
+            Instant::now() - crate::state::OSD_TIMEOUT - Duration::from_millis(50);
+        rt.frame(1.7);
+
+        assert!(rt.state.osd.is_none(), "expired OSD must clear automatically");
+        assert!(
+            rt.find("player-osd-pill").is_none(),
+            "OSD pill must unmount without requiring pointer motion"
+        );
+        assert!(
+            rt.wake_deadline().is_none(),
+            "OSD wake should cancel once OSD is dismissed"
+        );
+    }
+
+    #[test]
+    fn fullscreen_hides_cursor_on_idle_and_keeps_hidden_on_keyboard_osd() {
+        use rune::{Cursor, Key, KeyEvent, Mods, Tx, WindowPlacement};
+        use std::time::{Duration, Instant};
+
+        let mut rt = headless_rt();
+        rt.poll = Some(poll);
+        rt.state.live_timers = true;
+        rt.state.controls_pinned_visible = false;
+        rt.state.status = PlaybackStatus::Playing;
+        rt.state.pointer_in_top_bar = true; // Simulate having just clicked top-bar fullscreen btn
+
+        // Entering fullscreen clears stale top-bar hover and arms auto-hide timer
+        let placement = WindowPlacement {
+            position: (0, 0),
+            content_position: (0, 0),
+            content_size: (2560, 1600),
+            scale: 2.0,
+            maximized: false,
+            minimized: false,
+            full_screen: true,
+            restore: None,
+            display: Some(((0, 0), (2560, 1600))),
+            work_area: Some(((0, 0), (2560, 1600))),
+        };
+        assert!(rt.state.on_window_placement_changed(placement));
+        assert!(!rt.state.pointer_in_chrome());
+
+        rt.pointer_move(640.0, 400.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.should_show_chrome());
+        assert!(!rt.state.should_hide_cursor());
+        assert!(rt.wake_deadline().is_some(), "auto-hide wake must be armed in fullscreen");
+
+        // Advance past auto_hide_delay_sec with NO pointer motion -> chrome AND cursor hide
+        rt.state.last_pointer_move = Instant::now() - Duration::from_secs(4);
+        rt.frame(3.0);
+        assert!(!rt.state.should_show_chrome());
+        assert!(rt.state.should_hide_cursor());
+        assert!(rt.state.last_cursor_hidden);
+        assert_eq!(rt.cursor(), Cursor::Hidden);
+
+        // Pressing Volume Up via keyboard shows OSD WITHOUT unhiding the fullscreen cursor
+        let mut tx = Tx::default();
+        assert!(shortcuts::handle_key_capture(
+            &mut rt.state,
+            &KeyEvent {
+                key: Key::Up,
+                mods: Mods::default()
+            },
+            &mut tx
+        ));
+        rt.invalidate();
+        rt.frame(3.1);
+        assert!(rt.state.osd.is_some());
+        assert!(rt.state.should_hide_cursor(), "keyboard OSD must not unhide fullscreen cursor");
+        assert_eq!(rt.cursor(), Cursor::Hidden);
+
+        // Moving the mouse immediately restores cursor & chrome
+        rt.pointer_move(660.0, 410.0);
+        rt.frame(3.2);
+        assert!(rt.state.should_show_chrome());
+        assert!(!rt.state.should_hide_cursor());
+        assert_ne!(rt.cursor(), Cursor::Hidden);
+
+        // Cmd+Shift+H (ui_hidden) hides controls ONLY — it must NOT hide the cursor immediately
+        // in fullscreen or at all in windowed mode!
+        rt.state.toggle_ui_hidden();
+        rt.invalidate();
+        rt.frame(3.3);
+        assert!(!rt.state.should_show_chrome(), "Cmd+Shift+H hides player chrome");
+        assert!(
+            !rt.state.should_hide_cursor(),
+            "Cmd+Shift+H must NOT immediately hide the cursor while pointer is active"
+        );
+        assert_ne!(rt.cursor(), Cursor::Hidden);
+        assert!(
+            rt.wake_deadline().is_some(),
+            "fullscreen cursor idle wake must still arm even while ui_hidden is active"
+        );
+
+        // After idle delay in fullscreen while ui_hidden is active, cursor hides cleanly
+        rt.state.last_pointer_move = Instant::now() - Duration::from_secs(4);
+        rt.frame(6.5);
+        assert!(rt.state.should_hide_cursor());
+        assert_eq!(rt.cursor(), Cursor::Hidden);
+
+        // Moving mouse in fullscreen while ui_hidden is active reveals cursor without revealing chrome
+        rt.pointer_move(670.0, 420.0);
+        rt.frame(6.6);
+        assert!(!rt.state.should_show_chrome(), "chrome stays hidden under Cmd+Shift+H");
+        assert!(!rt.state.should_hide_cursor(), "mouse movement restores cursor under Cmd+Shift+H");
+        assert_ne!(rt.cursor(), Cursor::Hidden);
+
+        // Leaving fullscreen keeps cursor visible even while ui_hidden is true and pointer is idle
+        let windowed = WindowPlacement {
+            full_screen: false,
+            ..placement
+        };
+        rt.state.on_window_placement_changed(windowed);
+        rt.state.last_pointer_move = Instant::now() - Duration::from_secs(10);
+        rt.frame(10.0);
+        assert!(!rt.state.should_show_chrome(), "chrome still hidden under Cmd+Shift+H");
+        assert!(
+            !rt.state.should_hide_cursor(),
+            "windowed mode must never hide cursor even when controls are hidden via Cmd+Shift+H"
+        );
+        assert_ne!(rt.cursor(), Cursor::Hidden);
+    }
+
+    #[test]
+    fn shared_cone_volume_works_in_bottom_bar_and_inspector_audio_tab() {
+        let mut rt = headless_rt();
+        rt.state.inspector_tab = Some(InspectorTab::Audio);
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+
+        // Both bottom bar and Inspector Audio tab mount the shared cone slider
+        assert!(rt.find("ctrl-volume-cone").is_some());
+        let (ix, iy) = rt
+            .find("insp-volume-cone")
+            .expect("Audio inspector tab must mount the shared cone volume slider");
+        assert!(rt.find("insp-mute-btn").is_some());
+
+        // Dragging the inspector cone slider updates volume into boost range
+        rt.pointer_down(ix + 70.0, iy);
+        rt.pointer_move(ix + 95.0, iy);
+        rt.pointer_up(ix + 95.0, iy);
+        rt.frame(2.0 / 60.0);
+        assert!(
+            rt.state.volume >= 140 && rt.state.volume <= 200,
+            "dragging right side of inspector cone should raise volume, got {}",
+            rt.state.volume
+        );
+
+        // Clicking the inspector mute button toggles mute
+        let (mx, my) = rt.find("insp-mute-btn").expect("inspector mute btn");
+        rt.pointer_down(mx, my);
+        rt.pointer_up(mx, my);
+        rt.frame(3.0 / 60.0);
+        assert!(rt.state.muted);
+    }
+
+    #[test]
+    fn pip_detaches_floating_shared_window_and_restores_cleanly() {
+        let spec = AppSpec {
+            poll: Some(poll),
+            ..AppSpec::new("Ansuz", (1280.0, 800.0), || AppState::new(true, None, None), root_view)
+        };
+        let app = App::new(spec).on_key_capture(shortcuts::handle_key_capture);
+        let mut rt = app.headless_runtime((1280.0, 800.0), Env { system_dark: true, scale: 2.0 });
+        rt.state.view_mode = ViewMode::Player;
+        rt.invalidate();
+        rt.frame(0.0);
+
+        assert!(!rt.state.pip_open);
+        assert!(rt.shared_window_keys().is_empty());
+
+        // Click the top-bar PiP button -> opens detached floating PiP window instead of resizing main
+        let (px, py) = rt.find("top-pip-btn").expect("top bar PiP button");
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+
+        assert!(rt.state.pip_open, "PiP mode should be active");
+        assert!(
+            rt.shared_window_keys()
+                .contains(&crate::ui::pip::PIP_WINDOW_KEY),
+            "clicking PiP must open a dedicated detached PiP window, got {:?}",
+            rt.shared_window_keys()
+        );
+        assert!(
+            rt.find("player-pip-placeholder").is_some(),
+            "main window should display Picture-in-Picture placeholder while detached"
+        );
+
+        // Click "Return Video to Window" -> exits PiP and restores video into main window
+        let (rx, ry) = rt
+            .find("player-pip-return-btn")
+            .expect("return-to-window button mounted");
+        rt.pointer_down(rx, ry);
+        rt.pointer_up(rx, ry);
+        rt.frame(2.0 / 60.0);
+
+        assert!(!rt.state.pip_open, "PiP mode should exit cleanly");
+        assert!(rt.find("player-pip-placeholder").is_none());
+        assert!(
+            rt.shared_window_keys().is_empty(),
+            "closing PiP must remove the detached shared window"
+        );
+    }
+
+    #[test]
+    fn shared_waker_delivers_wakes_after_late_binding() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let slot = vlc::SharedWaker::new(None);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        slot.wake();
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+
+        slot.set(Arc::new(move || {
+            hits_clone.fetch_add(1, Ordering::Relaxed);
+        }));
+        slot.wake();
+        slot.wake();
+        assert_eq!(hits.load(Ordering::Relaxed), 2);
     }
 }

@@ -217,3 +217,37 @@ pub fn release_nsview_on_main(ns_view_addr: usize) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn release_nsview_on_main(_ns_view_addr: usize) {}
+
+/// Hides or reveals the macOS pointer via Apple's refcount-free, idempotent
+/// `+[NSCursor setHiddenUntilMouseMoves:]` API (the same mechanism QuickTime and Safari use
+/// during video playback so the cursor vanishes immediately even while stationary and
+/// reappears the instant the user touches the mouse or trackpad).
+#[cfg(target_os = "macos")]
+pub fn set_cursor_hidden_until_mouse_moves(hidden: bool, headless: bool) {
+    if headless {
+        return;
+    }
+
+    use std::ffi::{c_char, c_void};
+
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+
+    type Msg1Bool = unsafe extern "C" fn(*mut c_void, *mut c_void, bool);
+
+    unsafe {
+        let cls = objc_getClass(c"NSCursor".as_ptr());
+        if cls.is_null() {
+            return;
+        }
+        let sel = sel_registerName(c"setHiddenUntilMouseMoves:".as_ptr());
+        let msg: Msg1Bool = std::mem::transmute(objc_msgSend as *const ());
+        msg(cls, sel, hidden);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_cursor_hidden_until_mouse_moves(_hidden: bool, _headless: bool) {}

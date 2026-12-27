@@ -2,26 +2,23 @@ use std::sync::mpsc;
 use std::thread;
 
 use rune::native_surface::macos::PixelBuffer;
-use rune::{NativeSurface, Waker};
+use rune::NativeSurface;
 
 use super::surface_bridge::make_demo_cinema_frame;
 use super::{
     AudioDevice, EngineCommand, EngineEvent, MediaMeta, MediaSource, PlaybackHandle,
-    PlaybackStatus, TrackInfo, TrackKind,
+    PlaybackStatus, SharedWaker, TrackInfo, TrackKind,
 };
 
-pub fn spawn_stub_engine(waker: Option<Waker>) -> PlaybackHandle {
+pub(crate) fn spawn_stub_engine(waker: SharedWaker) -> PlaybackHandle {
     spawn_stub_engine_with_error(waker, None)
 }
 
-pub fn spawn_stub_engine_with_error(
-    waker: Option<Waker>,
+pub(crate) fn spawn_stub_engine_with_error(
+    waker: SharedWaker,
     startup_err: Option<String>,
 ) -> PlaybackHandle {
     let surface = NativeSurface::new();
-    if let Some(w) = &waker {
-        surface.set_waker(w.clone());
-    }
     // Push a deterministic initial 16:9 cinema frame so headless snapshots look crisp.
     let demo = make_demo_cinema_frame(960, 540);
     let pb = PixelBuffer::from_bytes(&demo).expect("demo BGRA frame converts to macOS PixelBuffer");
@@ -49,6 +46,7 @@ pub fn spawn_stub_engine_with_error(
         let _ = event_tx.send(EngineEvent::Error(err));
     }
 
+    let thread_waker = waker.clone();
     thread::Builder::new()
         .name("vlc-stub".into())
         .spawn(move || {
@@ -312,9 +310,7 @@ pub fn spawn_stub_engine_with_error(
                     }
                     _ => {}
                 }
-                if let Some(w) = &waker {
-                    w();
-                }
+                thread_waker.wake();
             }
         })
         .ok();
@@ -323,6 +319,7 @@ pub fn spawn_stub_engine_with_error(
         tx: cmd_tx,
         rx: event_rx,
         surface,
+        waker,
         is_stub: true,
     }
 }

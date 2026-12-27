@@ -8,9 +8,34 @@ pub mod surface_bridge;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
 
 use rune::{NativeSurface, Waker};
 use serde::{Deserialize, Serialize};
+
+/// Thread-safe late-bound waker shared between the UI thread (`setup`) and the
+/// background playback worker / libVLC C callbacks.
+#[derive(Clone, Default)]
+pub(crate) struct SharedWaker(Arc<Mutex<Option<Waker>>>);
+
+impl SharedWaker {
+    pub fn new(initial: Option<Waker>) -> Self {
+        Self(Arc::new(Mutex::new(initial)))
+    }
+
+    pub fn set(&self, wake: Waker) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some(wake);
+        }
+    }
+
+    pub fn wake(&self) {
+        let maybe = self.0.lock().ok().and_then(|slot| slot.clone());
+        if let Some(w) = maybe {
+            w();
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackKind {
@@ -194,6 +219,7 @@ pub struct PlaybackHandle {
     tx: Sender<EngineCommand>,
     rx: Receiver<EngineEvent>,
     pub surface: NativeSurface,
+    pub(crate) waker: SharedWaker,
     pub is_stub: bool,
 }
 
@@ -211,7 +237,8 @@ impl PlaybackHandle {
     }
 
     pub fn set_waker(&self, wake: Waker) {
-        self.surface.set_waker(wake);
+        self.surface.set_waker(wake.clone());
+        self.waker.set(wake);
     }
 }
 
@@ -227,14 +254,15 @@ pub fn create_engine(
     native_nsview: Option<usize>,
     waker: Option<Waker>,
 ) -> PlaybackHandle {
+    let shared_waker = SharedWaker::new(waker);
     if headless {
-        stub::spawn_stub_engine(waker)
+        stub::spawn_stub_engine(shared_waker)
     } else {
-        match engine::spawn_libvlc_engine(aout, native_nsview, waker.clone()) {
+        match engine::spawn_libvlc_engine(aout, native_nsview, shared_waker.clone()) {
             Ok(handle) => handle,
             Err(err) => {
                 eprintln!("[ansuz] falling back to stub engine: {err}");
-                stub::spawn_stub_engine_with_error(waker, Some(err))
+                stub::spawn_stub_engine_with_error(shared_waker, Some(err))
             }
         }
     }

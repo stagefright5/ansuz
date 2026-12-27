@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use rune::{AppHandle, ColorScheme, NativeView, SurfaceFit, TextEdit, Tx, Waker};
+use rune::{AppHandle, ColorScheme, Cursor, NativeView, SurfaceFit, TextEdit, Tx, WakeKey, Waker, WindowHandle, WindowPlacement};
 
 use crate::library::{
     item_from_path, natural_cmp, parse_m3u_playlist, sample_demo_library, scan_folders,
@@ -383,6 +383,60 @@ pub const EQ_BAND_LABELS: [&str; 10] = [
     "60", "170", "310", "600", "1k", "3k", "6k", "12k", "14k", "16k",
 ];
 
+pub const OSD_TIMEOUT: Duration = Duration::from_millis(1600);
+pub const RESUME_PROMPT_TIMEOUT: Duration = Duration::from_millis(8500);
+
+const WAKE_OSD: WakeKey = WakeKey::new(1);
+const WAKE_AUTO_HIDE: WakeKey = WakeKey::new(2);
+const WAKE_RESUME_PROMPT: WakeKey = WakeKey::new(3);
+const WAKE_SLEEP_TIMER: WakeKey = WakeKey::new(4);
+
+#[derive(Default)]
+pub struct TimerSync {
+    last_wake_is_pip: bool,
+    osd_due: Option<Instant>,
+    auto_hide_due: Option<Instant>,
+    resume_due: Option<Instant>,
+    sleep_due: Option<Instant>,
+}
+
+impl TimerSync {
+    fn reset(&mut self) {
+        self.osd_due = None;
+        self.auto_hide_due = None;
+        self.resume_due = None;
+        self.sleep_due = None;
+    }
+}
+
+fn sync_wake_deadline(
+    slot: &mut Option<Instant>,
+    key: WakeKey,
+    target: Option<Instant>,
+    tx: &mut Tx,
+) {
+    let now = Instant::now();
+    match target {
+        Some(due) => {
+            let needs_arm = match *slot {
+                None => true,
+                Some(prev) => prev != due || now >= prev,
+            };
+            if needs_arm {
+                // Add a small 16ms cushion past `due` so OS timer jitter still lands past expiry.
+                let wait = due.saturating_duration_since(now) + Duration::from_millis(16);
+                tx.wake_after_key(key, wait);
+                *slot = Some(due);
+            }
+        }
+        None => {
+            if slot.take().is_some() {
+                tx.cancel_wake(key);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct OsdMessage {
     pub text: String,
@@ -416,6 +470,7 @@ pub struct AppState {
     pub uses_native_video_view: bool,
     pub app_handle: Option<AppHandle<AppState>>,
     pub headless: bool,
+    pub live_timers: bool,
 
     // Runtime metadata from libVLC
     pub vlc_version: String,
@@ -441,14 +496,22 @@ pub struct AppState {
     pub context_menu: Option<ContextMenuPos>,
     pub command_palette: crate::palette::CommandPaletteState,
     pub ui_hidden: bool,
-    pub always_on_top: bool,
+    pub pip_open: bool,
+    pub pip_hovered: bool,
+    pub pip_window: Option<WindowHandle>,
     pub drop_hover_active: bool,
 
-    // Auto-hide chrome tracking
+    // Auto-hide chrome, cursor & window state tracking
     pub last_pointer_move: Instant,
-    pub pointer_in_chrome: bool,
+    pub pointer_in_top_bar: bool,
+    pub pointer_in_bottom_bar: bool,
     pub controls_pinned_visible: bool,
     pub last_chrome_visible: bool,
+    pub last_cursor_hidden: bool,
+    pub window_focused: bool,
+    pub is_full_screen: bool,
+    pub last_work_area: Option<((f64, f64), (f32, f32))>,
+    pub timer_sync: TimerSync,
     pub wheel_vol_accum: f32,
     pub last_synced_title: String,
     pub last_synced_path: Option<String>,
@@ -638,6 +701,7 @@ impl AppState {
             uses_native_video_view,
             app_handle,
             headless,
+            live_timers: !headless,
 
             vlc_version: "4.0.0-dev".into(),
             vlc_runtime_dir: String::new(),
@@ -661,13 +725,21 @@ impl AppState {
             context_menu: None,
             command_palette: crate::palette::CommandPaletteState::default(),
             ui_hidden: false,
-            always_on_top: false,
+            pip_open: false,
+            pip_hovered: false,
+            pip_window: None,
             drop_hover_active: false,
 
             last_pointer_move: Instant::now(),
-            pointer_in_chrome: false,
+            pointer_in_top_bar: false,
+            pointer_in_bottom_bar: false,
             controls_pinned_visible: headless,
             last_chrome_visible: true,
+            last_cursor_hidden: false,
+            window_focused: true,
+            is_full_screen: false,
+            last_work_area: None,
+            timer_sync: TimerSync::default(),
             wheel_vol_accum: 0.0,
             last_synced_title: String::new(),
             last_synced_path: None,
@@ -1175,11 +1247,136 @@ impl AppState {
         self.last_pointer_move = Instant::now();
     }
 
+    pub fn pointer_in_chrome(&self) -> bool {
+        self.pointer_in_top_bar || self.pointer_in_bottom_bar
+    }
+
+    pub fn clear_chrome_hover(&mut self) {
+        self.pointer_in_top_bar = false;
+        self.pointer_in_bottom_bar = false;
+    }
+
+    pub fn has_blocking_overlay(&self) -> bool {
+        self.active_popover.is_some()
+            || self.context_menu.is_some()
+            || self.command_palette.open
+            || self.settings_open
+            || self.hotkeys_open
+            || self.open_stream_open
+            || self.new_playlist_open
+            || self.inspector_tab.is_some()
+            || self.queue_open
+            || self.compact_library_open
+    }
+
+    pub fn on_window_focus_changed(&mut self, focused: bool, tx: &mut Tx) {
+        self.window_focused = focused;
+        if !focused && self.last_cursor_hidden {
+            self.last_cursor_hidden = false;
+            tx.set_cursor(None);
+            crate::macos_icon::set_cursor_hidden_until_mouse_moves(false, self.headless);
+        }
+    }
+
+    pub fn on_window_placement_changed(&mut self, placement: WindowPlacement) -> bool {
+        if let Some(area) = placement.logical_work_area() {
+            self.last_work_area = Some(area);
+        }
+        let was_fs = self.is_full_screen;
+        self.is_full_screen = placement.full_screen;
+        if was_fs != placement.full_screen {
+            // Entering fullscreen (e.g. via the top-bar button) must clear stale bar hover
+            // and restart the auto-hide countdown so chrome and cursor vanish cleanly.
+            self.clear_chrome_hover();
+            self.note_pointer_activity();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn video_aspect_ratio(&self) -> (f32, f32) {
+        if !self.current_is_audio && self.video_width > 0 && self.video_height > 0 {
+            let w = self.video_width as f32;
+            let h = self.video_height as f32;
+            let ratio = w / h;
+            if ratio.is_finite() && (0.4..=3.5).contains(&ratio) {
+                return (w, h);
+            }
+        }
+        (16.0, 9.0)
+    }
+
+    pub fn enter_pip(&mut self, tx: &mut Tx) {
+        if self.current_path.is_none() {
+            self.show_osd("Open a video first to use Picture-in-Picture", None);
+            return;
+        }
+        if self.pip_open {
+            if let Some(h) = &self.pip_window {
+                h.focus();
+            }
+            return;
+        }
+        if self.is_full_screen {
+            tx.set_full_screen(false);
+        }
+        self.active_popover = None;
+        self.context_menu = None;
+        self.pip_hovered = false;
+        self.pip_open = true;
+        let spec = crate::ui::pip::pip_window_spec(self);
+        let handle = tx.open_shared_window(spec);
+        self.pip_window = Some(handle);
+        self.show_osd("Picture-in-Picture", None);
+    }
+
+    pub fn exit_pip(&mut self, tx: &mut Tx) {
+        if !self.pip_open && self.pip_window.is_none() {
+            return;
+        }
+        self.pip_open = false;
+        self.pip_hovered = false;
+        if let Some(handle) = self.pip_window.take() {
+            handle.close();
+        }
+        tx.focus_window("main");
+        self.note_pointer_activity();
+        self.show_osd("Returned to Window", None);
+    }
+
+    pub fn toggle_pip(&mut self, tx: &mut Tx) {
+        if self.pip_open {
+            self.exit_pip(tx);
+        } else {
+            self.enter_pip(tx);
+        }
+    }
+
+    pub fn on_pip_window_closed(&mut self, tx: &mut Tx) {
+        if self.pip_open || self.pip_window.is_some() {
+            self.pip_open = false;
+            self.pip_hovered = false;
+            self.pip_window = None;
+            tx.focus_window("main");
+            self.note_pointer_activity();
+        }
+    }
+
+    pub fn close_pip_window_only(&mut self) {
+        self.pip_open = false;
+        self.pip_hovered = false;
+        if let Some(handle) = self.pip_window.take() {
+            handle.close();
+        }
+    }
+
     pub fn toggle_ui_hidden(&mut self) {
         self.ui_hidden = !self.ui_hidden;
         if self.ui_hidden {
             self.active_popover = None;
             self.context_menu = None;
+            self.clear_chrome_hover();
             self.show_osd("Player UI Hidden — Press Esc or ⌘⇧H to restore", Some("⌘⇧H"));
         } else {
             self.note_pointer_activity();
@@ -1362,40 +1559,146 @@ impl AppState {
         if self.controls_pinned_visible
             || !self.settings.auto_hide_controls
             || !matches!(self.status, PlaybackStatus::Playing)
-            || self.pointer_in_chrome
-            || self.active_popover.is_some()
-            || self.context_menu.is_some()
-            || self.command_palette.open
-            || self.inspector_tab.is_some()
-            || self.queue_open
-            || self.compact_library_open
+            || self.pointer_in_chrome()
+            || self.has_blocking_overlay()
             || self.current_is_audio
+            || self.pip_open
         {
             return true;
         }
         self.last_pointer_move.elapsed().as_secs_f32() < self.settings.auto_hide_delay_sec
     }
 
+    /// Cursor auto-hiding is strictly driven by pointer inactivity during fullscreen video
+    /// playback — completely independent of controls visibility (`ui_hidden` / `⌘⇧H` or
+    /// `auto_hide_controls`).
+    pub fn should_hide_cursor(&self) -> bool {
+        if !self.is_full_screen
+            || self.view_mode != ViewMode::Player
+            || self.pip_open
+            || self.current_is_audio
+            || self.current_path.is_none()
+            || !matches!(self.status, PlaybackStatus::Playing)
+            || self.has_blocking_overlay()
+            || (self.should_show_chrome() && self.pointer_in_chrome())
+        {
+            return false;
+        }
+        self.last_pointer_move.elapsed().as_secs_f32() >= self.settings.auto_hide_delay_sec
+    }
+
+    /// Arms or cancels Rune keyed timers for every expiring transient state (OSD, auto-hide
+    /// chrome/cursor, resume prompt, sleep timer) and syncs OS cursor visibility so timeouts
+    /// fire reliably at rest without requiring cursor movement.
+    pub fn sync_timers_and_cursor(&mut self, tx: &mut Tx) {
+        let is_pip = tx.window_key() == Some(crate::ui::pip::PIP_WINDOW_KEY);
+        if is_pip != self.timer_sync.last_wake_is_pip {
+            self.timer_sync.last_wake_is_pip = is_pip;
+            self.timer_sync.reset();
+        }
+
+        // 1. Sync main-window OS cursor visibility (Rune cursor override + AppKit fullscreen hide).
+        if !is_pip {
+            let hide_cursor = self.should_hide_cursor() && self.window_focused;
+            if hide_cursor != self.last_cursor_hidden {
+                self.last_cursor_hidden = hide_cursor;
+                if hide_cursor {
+                    tx.set_cursor(Some(Cursor::Hidden));
+                } else {
+                    tx.set_cursor(None);
+                }
+                crate::macos_icon::set_cursor_hidden_until_mouse_moves(hide_cursor, self.headless);
+            }
+        }
+
+        // 2. Schedule keyed wakes for all active deadlines so idle windows wake on time.
+        let osd_due = if self.live_timers {
+            self.osd.as_ref().map(|o| o.shown_at + OSD_TIMEOUT)
+        } else {
+            None
+        };
+        sync_wake_deadline(&mut self.timer_sync.osd_due, WAKE_OSD, osd_due, tx);
+
+        let stage_playing = self.live_timers
+            && !is_pip
+            && self.view_mode == ViewMode::Player
+            && !self.pip_open
+            && !self.current_is_audio
+            && self.current_path.is_some()
+            && !self.has_blocking_overlay()
+            && matches!(self.status, PlaybackStatus::Playing);
+
+        let chrome_waiting_to_hide = stage_playing
+            && !self.ui_hidden
+            && self.settings.auto_hide_controls
+            && !self.controls_pinned_visible
+            && !self.pointer_in_chrome()
+            && self.should_show_chrome();
+
+        let cursor_waiting_to_hide = stage_playing
+            && self.is_full_screen
+            && !(self.should_show_chrome() && self.pointer_in_chrome())
+            && !self.should_hide_cursor();
+
+        let auto_hide_due = if chrome_waiting_to_hide || cursor_waiting_to_hide {
+            let delay = Duration::from_secs_f32(self.settings.auto_hide_delay_sec.max(0.05));
+            Some(self.last_pointer_move + delay)
+        } else {
+            None
+        };
+        sync_wake_deadline(
+            &mut self.timer_sync.auto_hide_due,
+            WAKE_AUTO_HIDE,
+            auto_hide_due,
+            tx,
+        );
+
+        let resume_due = if self.live_timers {
+            self.resume_prompt
+                .as_ref()
+                .map(|rp| rp.shown_at + RESUME_PROMPT_TIMEOUT)
+        } else {
+            None
+        };
+        sync_wake_deadline(
+            &mut self.timer_sync.resume_due,
+            WAKE_RESUME_PROMPT,
+            resume_due,
+            tx,
+        );
+
+        let sleep_due = if self.live_timers {
+            self.sleep_timer_end
+        } else {
+            None
+        };
+        sync_wake_deadline(&mut self.timer_sync.sleep_due, WAKE_SLEEP_TIMER, sleep_due, tx);
+    }
+
     pub fn poll_engine(&mut self) -> bool {
         let mut changed = false;
 
-        // Trigger redraw the moment auto-hide chrome flips between visible and hidden
+        // Trigger redraw the moment auto-hide chrome or cursor visibility flips
         let chrome_now = self.should_show_chrome();
         if chrome_now != self.last_chrome_visible {
             self.last_chrome_visible = chrome_now;
             changed = true;
         }
+        let cursor_hidden_now = self.should_hide_cursor() && self.window_focused;
+        if cursor_hidden_now != self.last_cursor_hidden {
+            changed = true;
+        }
 
-        // Clear expired OSD (1.6s) and resume prompt (8.5s) in live mode
-        if !self.headless {
+        // Clear expired OSD (1.6s) and resume prompt (8.5s) when live timers are active
+        if self.live_timers {
             if let Some(osd) = &self.osd {
-                if osd.shown_at.elapsed() >= Duration::from_millis(1600) {
+                if osd.shown_at.elapsed() >= OSD_TIMEOUT {
                     self.osd = None;
                     changed = true;
                 }
             }
             if let Some(rp) = &self.resume_prompt {
-                if rp.shown_at.elapsed() >= Duration::from_millis(8500) {
+                if rp.shown_at.elapsed() >= RESUME_PROMPT_TIMEOUT {
                     self.resume_prompt = None;
                     changed = true;
                 }
@@ -1459,6 +1762,19 @@ impl AppState {
                     subtitles,
                     meta,
                 } => {
+                    if let Some(vt) = video
+                        .iter()
+                        .find(|t| t.selected && t.width > 0 && t.height > 0)
+                        .or_else(|| video.iter().find(|t| t.width > 0 && t.height > 0))
+                    {
+                        if self.video_width != vt.width || self.video_height != vt.height {
+                            self.video_width = vt.width;
+                            self.video_height = vt.height;
+                            if let Some(h) = &self.pip_window {
+                                h.set_aspect_ratio(Some(self.video_aspect_ratio()));
+                            }
+                        }
+                    }
                     self.video_tracks = video;
                     self.audio_tracks = audio;
                     self.subtitle_tracks = subtitles;
@@ -1476,6 +1792,9 @@ impl AppState {
                 EngineEvent::VideoDimensionsChanged { width, height } => {
                     self.video_width = width;
                     self.video_height = height;
+                    if let Some(h) = &self.pip_window {
+                        h.set_aspect_ratio(Some(self.video_aspect_ratio()));
+                    }
                 }
                 EngineEvent::MediaEnded => {
                     self.record_resume_progress();
@@ -1533,6 +1852,8 @@ impl AppState {
     }
 
     pub fn flush_on_quit(&mut self) {
+        self.close_pip_window_only();
+        crate::macos_icon::set_cursor_hidden_until_mouse_moves(false, self.headless);
         self.record_resume_progress();
         self.persist_settings();
         self.persist_library();

@@ -163,16 +163,20 @@ pub fn top_bar(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, visible: bool) ->
                 .truncate_middle(),
         );
 
-    // Right window utilities (Compact PiP float size + Fullscreen)
+    // Right window utilities (Detached Floating Picture-in-Picture + Fullscreen)
     let pip_btn = el()
         .key("top-pip-btn")
         .role("button")
-        .label("Toggle mini compact window")
+        .label(if s.pip_open {
+            "Exit Picture-in-Picture"
+        } else {
+            "Picture-in-Picture"
+        })
         .focusable(true)
         .size(28.0, 28.0)
         .center()
         .radius(t.r_sm)
-        .fill(if s.always_on_top {
+        .fill(if s.pip_open {
             t.accent_soft
         } else {
             Color::TRANSPARENT
@@ -180,21 +184,15 @@ pub fn top_bar(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, visible: bool) ->
         .hover(t.surface_hover)
         .press(t.surface_active)
         .cursor(Cursor::Pointer)
-        .help("Compact Picture-in-Picture Mode")
-        .on_press(|s: &mut AppState, tx: &mut Tx| {
-            s.always_on_top = !s.always_on_top;
-            if s.always_on_top {
-                s.compact_library_open = false;
-                s.queue_open = false;
-                s.inspector_tab = None;
-                tx.resize_window((520.0, 310.0));
-                s.show_osd("Compact PiP Mode", None);
-            } else {
-                tx.resize_window((1280.0, 780.0));
-                s.show_osd("Standard Window Size", None);
-            }
+        .help(if s.pip_open {
+            "Return Video from Picture-in-Picture"
+        } else {
+            "Picture-in-Picture (Floating Window)"
         })
-        .child(icon(&icons::PIP, 15.0).color(if s.always_on_top {
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            s.toggle_pip(tx);
+        })
+        .child(icon(&icons::PIP, 15.0).color(if s.pip_open {
             t.accent
         } else {
             t.text_secondary
@@ -218,6 +216,8 @@ pub fn top_bar(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, visible: bool) ->
         .cursor(Cursor::Pointer)
         .help("Fullscreen (F)")
         .on_press(|s: &mut AppState, tx: &mut Tx| {
+            s.clear_chrome_hover();
+            s.note_pointer_activity();
             tx.toggle_full_screen();
             s.show_osd("Toggle Fullscreen", Some("F"));
         })
@@ -240,9 +240,11 @@ pub fn top_bar(s: &AppState, cx: &Cx<AppState>, t: &VlcTokens, visible: bool) ->
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
         .backdrop_blur(14.0)
         .opacity(if visible { 1.0 } else { 0.0 })
-        .on_hover(|s: &mut AppState| {
-            s.pointer_in_chrome = true;
-            s.note_pointer_activity();
+        .on_hover_change(|s: &mut AppState, inside, _| {
+            s.pointer_in_top_bar = inside;
+            if inside {
+                s.note_pointer_activity();
+            }
         })
         .child(left_group)
         .child(center_title)

@@ -506,7 +506,7 @@ pub enum PaletteAction {
     ToggleSettingsModal,
     ToggleSettingsAdvanced,
     OpenQuickPopover(QuickPopover),
-    ToggleCompactPip,
+    TogglePip,
     TogglePinControls,
     AcceptResumePrompt,
     DismissResumePrompt,
@@ -1627,17 +1627,17 @@ pub fn children_for_node(s: &AppState, node: Option<PaletteNodeId>) -> Vec<Palet
             .with_keywords("player stage watch video"),
             PaletteEntry::action(
                 "act-toggle-pip",
-                if s.always_on_top {
-                    "Exit Compact PiP Mode (Standard Size)"
+                if s.pip_open {
+                    "Exit Picture-in-Picture (Return to Window)"
                 } else {
-                    "Enter Compact PiP Mode (520×310)"
+                    "Enter Picture-in-Picture (Floating Window)"
                 },
                 "Window",
-                "Toggle compact Picture-in-Picture window layout",
-                PaletteAction::ToggleCompactPip,
+                "Detach video into an always-on-top floating Picture-in-Picture window",
+                PaletteAction::TogglePip,
             )
-            .with_active(s.always_on_top)
-            .with_keywords("pip compact mini picture in picture float window resize"),
+            .with_active(s.pip_open)
+            .with_keywords("pip compact mini picture in picture float detach window"),
             PaletteEntry::action(
                 "act-toggle-settings",
                 if s.settings_open {
@@ -4287,19 +4287,9 @@ pub fn execute_palette_action(s: &mut AppState, action: PaletteAction, tx: &mut 
             s.view_mode = ViewMode::Player;
             s.active_popover = Some(pop);
         }
-        PaletteAction::ToggleCompactPip => {
+        PaletteAction::TogglePip => {
             s.view_mode = ViewMode::Player;
-            s.always_on_top = !s.always_on_top;
-            if s.always_on_top {
-                s.compact_library_open = false;
-                s.queue_open = false;
-                s.inspector_tab = None;
-                tx.resize_window((520.0, 310.0));
-                s.show_osd("Compact PiP Mode", None);
-            } else {
-                tx.resize_window((1280.0, 780.0));
-                s.show_osd("Standard Window Size", None);
-            }
+            s.toggle_pip(tx);
         }
         PaletteAction::TogglePinControls => {
             s.controls_pinned_visible = !s.controls_pinned_visible;

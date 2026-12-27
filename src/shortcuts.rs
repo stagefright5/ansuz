@@ -73,6 +73,117 @@ pub fn handle_palette_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
     }
 }
 
+/// Shared media playback shortcuts for both the main window and the floating PiP window.
+fn handle_playback_shortcut(
+    s: &mut AppState,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+    allow_fullscreen: bool,
+) -> bool {
+    match &ev.key {
+        Key::Text(txt) if txt == " " => {
+            s.toggle_play_pause();
+            true
+        }
+        Key::Left => {
+            let secs = if ev.mods.shift {
+                s.settings.long_jump_sec
+            } else {
+                s.settings.short_jump_sec
+            };
+            s.jump_ms(
+                -(secs as i64) * 1000,
+                Some(if ev.mods.shift { "⇧←" } else { "←" }),
+            );
+            true
+        }
+        Key::Right => {
+            let secs = if ev.mods.shift {
+                s.settings.long_jump_sec
+            } else {
+                s.settings.short_jump_sec
+            };
+            s.jump_ms(
+                (secs as i64) * 1000,
+                Some(if ev.mods.shift { "⇧→" } else { "→" }),
+            );
+            true
+        }
+        Key::Up => {
+            s.set_volume(s.volume + 5, Some("↑"));
+            true
+        }
+        Key::Down => {
+            s.set_volume(s.volume - 5, Some("↓"));
+            true
+        }
+        Key::Text(txt) => match txt.to_ascii_lowercase().as_str() {
+            "m" => {
+                s.toggle_mute(Some("M"));
+                true
+            }
+            "f" if allow_fullscreen => {
+                s.clear_chrome_hover();
+                s.note_pointer_activity();
+                tx.toggle_full_screen();
+                s.show_osd("Toggle Fullscreen", Some("F"));
+                true
+            }
+            "e" => {
+                s.engine.send(EngineCommand::NextFrame);
+                s.show_osd("Next Frame", Some("E"));
+                true
+            }
+            "g" => {
+                s.set_sub_delay_ms(s.sub_delay_ms - 50, Some("G"));
+                true
+            }
+            "h" => {
+                s.set_sub_delay_ms(s.sub_delay_ms + 50, Some("H"));
+                true
+            }
+            "j" => {
+                s.set_audio_delay_ms(s.audio_delay_ms - 50, Some("J"));
+                true
+            }
+            "k" => {
+                s.set_audio_delay_ms(s.audio_delay_ms + 50, Some("K"));
+                true
+            }
+            "[" => {
+                s.set_rate(s.rate - 0.1, Some("["));
+                true
+            }
+            "]" => {
+                s.set_rate(s.rate + 0.1, Some("]"));
+                true
+            }
+            "=" => {
+                s.set_rate(1.0, Some("="));
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Key capture for the detached floating Picture-in-Picture window.
+pub fn handle_pip_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if let Key::Command(ch) = ev.key {
+        if ch.eq_ignore_ascii_case(&'p') && ev.mods.shift {
+            tx.focus_window("main");
+            s.toggle_command_palette(tx);
+            return true;
+        }
+    }
+    if matches!(ev.key, Key::Escape) {
+        s.exit_pip(tx);
+        return true;
+    }
+    handle_playback_shortcut(s, ev, tx, false)
+}
+
 /// Window-wide key capture respecting focused text inputs (`tx.text_focused()`).
 pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // ⌘⇧P toggles the deep Command Palette in ALL views, screens, and modals!
@@ -191,92 +302,10 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         return false;
     }
 
-    s.note_pointer_activity();
-
-    match &ev.key {
-        Key::Text(txt) if txt == " " => {
-            s.toggle_play_pause();
-            true
-        }
-        Key::Left => {
-            let secs = if ev.mods.shift {
-                s.settings.long_jump_sec
-            } else {
-                s.settings.short_jump_sec
-            };
-            s.jump_ms(
-                -(secs as i64) * 1000,
-                Some(if ev.mods.shift { "⇧←" } else { "←" }),
-            );
-            true
-        }
-        Key::Right => {
-            let secs = if ev.mods.shift {
-                s.settings.long_jump_sec
-            } else {
-                s.settings.short_jump_sec
-            };
-            s.jump_ms(
-                (secs as i64) * 1000,
-                Some(if ev.mods.shift { "⇧→" } else { "→" }),
-            );
-            true
-        }
-        Key::Up => {
-            s.set_volume(s.volume + 5, Some("↑"));
-            true
-        }
-        Key::Down => {
-            s.set_volume(s.volume - 5, Some("↓"));
-            true
-        }
-        Key::Text(txt) => match txt.to_ascii_lowercase().as_str() {
-            "m" => {
-                s.toggle_mute(Some("M"));
-                true
-            }
-            "f" => {
-                tx.toggle_full_screen();
-                s.show_osd("Toggle Fullscreen", Some("F"));
-                true
-            }
-            "e" => {
-                s.engine.send(EngineCommand::NextFrame);
-                s.show_osd("Next Frame", Some("E"));
-                true
-            }
-            "g" => {
-                s.set_sub_delay_ms(s.sub_delay_ms - 50, Some("G"));
-                true
-            }
-            "h" => {
-                s.set_sub_delay_ms(s.sub_delay_ms + 50, Some("H"));
-                true
-            }
-            "j" => {
-                s.set_audio_delay_ms(s.audio_delay_ms - 50, Some("J"));
-                true
-            }
-            "k" => {
-                s.set_audio_delay_ms(s.audio_delay_ms + 50, Some("K"));
-                true
-            }
-            "[" => {
-                s.set_rate(s.rate - 0.1, Some("["));
-                true
-            }
-            "]" => {
-                s.set_rate(s.rate + 0.1, Some("]"));
-                true
-            }
-            "=" => {
-                s.set_rate(1.0, Some("="));
-                true
-            }
-            _ => false,
-        },
-        _ => false,
-    }
+    // Intentionally do NOT reset pointer idle time on keyboard playback shortcuts:
+    // volume/seek/mute OSD hints should appear and auto-dismiss without unhiding the
+    // fullscreen mouse cursor.
+    handle_playback_shortcut(s, ev, tx, true)
 }
 
 /// Native macOS application menu bar (`Ansuz`, `File`, `Playback`, `View`).
@@ -391,7 +420,13 @@ pub fn native_menu_items() -> Vec<MenuItem<AppState>> {
                 })
                 .id("view-theme-light"),
                 MenuItem::separator(),
-                MenuItem::with_action("Toggle Fullscreen", |_: &mut AppState, tx| {
+                MenuItem::with_action("Picture-in-Picture", |s: &mut AppState, tx| {
+                    s.toggle_pip(tx);
+                })
+                .id("view-pip"),
+                MenuItem::with_action("Toggle Fullscreen", |s: &mut AppState, tx| {
+                    s.clear_chrome_hover();
+                    s.note_pointer_activity();
                     tx.toggle_full_screen();
                 })
                 .id("view-fullscreen"),

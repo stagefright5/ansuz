@@ -12,6 +12,7 @@ use crate::state::{
 };
 use crate::theme::VlcTokens;
 use crate::ui::player::open_subtitle_file_dialog;
+use crate::ui::volume::{cone_volume_control, ConeVolumeVariant};
 use crate::vlc::EngineCommand;
 
 pub fn inspector_sidebar(s: &AppState, active: InspectorTab, t: &VlcTokens) -> El {
@@ -483,6 +484,11 @@ fn audio_tab(s: &AppState, t: &VlcTokens) -> El {
     col()
         .w_full()
         .gap(14.0)
+        .child(section_card(
+            "Volume",
+            cone_volume_control(s, ConeVolumeVariant::Inspector, t),
+            t,
+        ))
         .child(section_card(
             &format!("Audio Tracks ({})", s.audio_tracks.len()),
             track_list,

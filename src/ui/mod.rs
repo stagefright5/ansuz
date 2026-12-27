@@ -5,10 +5,12 @@ pub mod dialogs;
 pub mod home;
 pub mod inspector;
 pub mod library_sidebar;
+pub mod pip;
 pub mod player;
 pub mod queue;
 pub mod settings;
 pub mod top_bar;
+pub mod volume;
 
 use rune::{Cx, El};
 
