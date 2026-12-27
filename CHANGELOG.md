@@ -7,10 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-27
+
 ### Added
+- **True Detached Floating macOS Picture-in-Picture Window** ([`40d1637a0bf1`](https://github.com/stagefright5/ansuz/commit/40d1637a0bf1)):
+  - Clicking the top-bar PiP button, triggering **Enter/Exit Picture-in-Picture** in the Command Palette (`⌘⇧P`), right-clicking the video stage, or choosing **View → Picture-in-Picture** now detaches playback into a dedicated always-on-top floating macOS window (`NSFloatingWindowLevel`, joins all Spaces & floats over fullscreen apps, aspect-ratio locked to the video, rounded corners, edge-resizable, drag-anywhere, with hover-only transport/seek/mute/restore HUD and `Esc` return).
+  - Transfers the live native `NSView` (`AVSampleBufferDisplayLayer` HDR + Spatial Audio + live subtitles) directly into the floating PiP window without interrupting playback, while displaying a clean **"Playing in Picture-in-Picture / Return Video to Window"** stage in the full-sized main window.
+- **Shared Figma-Style GPU Cone Volume Slider in Bottom Bar & Audio Inspector Tab** ([`40d1637a0bf1`](https://github.com/stagefright5/ansuz/commit/40d1637a0bf1)):
+  - Built a single reusable GPU vector cone volume component (`src/ui/volume.rs`) featuring a continuous smooth rounded horizontal cone track, Sutherland-Hodgman-clipped green → chartreuse → yellow → orange → red 0–200% gradient fill, subtle 100% midpoint tick, and unified drag/scroll-wheel/mute controls.
+  - Mounted the same cone slider in both the bottom player control bar and a new **Volume** card at the top of the right Inspector's **Audio** tab (`0%` / `100%` / `200%` scale captions).
 - **The Unlicense & README Feature Demo Videos** ([`18d95bad8669`](https://github.com/stagefright5/ansuz/commit/18d95bad8669)):
   - Dedicated Ansuz's source code to the public domain under **[The Unlicense](UNLICENSE)** (`license = "Unlicense"` in `Cargo.toml`).
   - Reordered `README.md` features (Command Palette first, Minimalist Chrome second, Native macOS Engine third, followed by 4-Tab Inspector, Library & Queue, and Settings/Themes/Dynamic Icons) and embedded 6 looping truecolor animated WebP feature demos (`docs/demos/01-*.webp` .. `06-*.webp`) recorded with open-licensed *Big Buck Bunny* (Blender Foundation, CC BY 3.0) footage.
+
+### Fixed
+- **Automatic OSD Dismissal & Background Engine Wakes Without Cursor Movement** ([`40d1637a0bf1`](https://github.com/stagefright5/ansuz/commit/40d1637a0bf1)):
+  - Wired a thread-safe late-bound `SharedWaker` into `libVLC`'s callback context and worker thread so playback events wake the UI loop immediately.
+  - Added centralized Rune keyed timer scheduling (`WakeKey`) for OSD dismissal (`1.6s`), chrome/cursor auto-hide, resume prompt timeout, and sleep timer so top-left OSD hints disappear reliably on time even while paused or with a stationary cursor.
+- **Fullscreen Mouse Cursor Auto-Hide (Independent of Controls Visibility / `⌘⇧H`)** ([`40d1637a0bf1`](https://github.com/stagefright5/ansuz/commit/40d1637a0bf1)):
+  - Replaced one-way bar hover tracking with symmetric `on_hover_change` tracking and wired `App::on_placement` + `App::on_focus` to clear stale top-bar hover on fullscreen entry and restore the cursor when unfocused.
+  - Automatically hides the mouse cursor in fullscreen playback after pointer inactivity (`Cursor::Hidden` + AppKit `+[NSCursor setHiddenUntilMouseMoves:]`) while keeping keyboard OSD actions (`↑`/`↓`/`←`/`→`/`M`) from unhiding the cursor and keeping mouse visibility strictly decoupled from controls visibility (`⌘⇧H` / `auto_hide_controls`).
+  - Added 5 new headless runtime & unit tests covering keyed OSD expiry, fullscreen cursor auto-hide + `⌘⇧H` decoupling, shared bottom/inspector cone volume sliders, detached PiP window lifecycle, and late-bound `SharedWaker` (`17 / 17` passing, 0 warnings).
 
 ## [0.2.1] - 2026-12-27
 
@@ -87,7 +104,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Self-Contained macOS App Packaging** ([`769ad24f11d3`](https://github.com/stagefright5/ansuz/commit/769ad24f11d3)):
   - `./scripts/stage-vlc.sh` and `./scripts/bundle-mac.sh` build and ad-hoc sign a standalone `Ansuz.app` with bundled `libvlc.dylib`, `libvlccore.dylib`, 396 plugins, and Lua helpers.
 
-[Unreleased]: https://github.com/stagefright5/ansuz/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/stagefright5/ansuz/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/stagefright5/ansuz/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/stagefright5/ansuz/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/stagefright5/ansuz/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/stagefright5/ansuz/compare/v0.0.1...v0.1.0
